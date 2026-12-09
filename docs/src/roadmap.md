@@ -91,13 +91,13 @@ Ordered roughly by expected impact. Items in the "Closed" section have been thor
 
 ## Open — Trait Family
 
-The `Map` → `HashedMap` rename has shipped. Remaining work fleshes out `SortedMap` and adds a universal `Map` facade, so generic code can dispatch into either flavor via the implementor's preferred path.
+`HashedMap` is the hash-dispatched trait. `SortedMap` uses key ordering and adds operations such as range queries. The `Map` facade has shipped: use it for generic code that needs common map operations across both families but does not need sorted operations. Its key bound is `Hash + Eq + Ord`.
 
-**Hard invariant:** No type implements both `HashedMap` and `SortedMap`. A data structure stores keys in one order and is efficient at one dispatch. Mixed impls produce silent O(n) cliffs (hash dispatch can't navigate an Ord-sorted store). Each type implements _one_; the `Map` facade delegates.
+Most types implement only one of `HashedMap` and `SortedMap`. `FlatBTree` implements both: its `HashedMap` impl exists for `GenericSet` compatibility. Lookups through that impl scan leaves in O(n) because the borrowed key need not implement `Ord`. Use `SortedMap` for ordered operations or `Map` for common operations; both use `FlatBTree`'s native ordered lookup.
 
 | # | Item | Difficulty | Notes |
 | --- | --- | --- | --- |
-| 11 | Future: `HashedBTree<K, V>` — tree sorted by `hash(K)` instead of `K`. Implements `HashedMap`, _not_ `SortedMap`. | Future | Provides "btree-as-hashmap" without violating the no-mixing invariant. Design sketch: [designs/hashed_btree.md](designs/hashed_btree.md). |
+| 11 | Future: `HashedBTree<K, V>` — tree sorted by `hash(K)` instead of `K`. Implements `HashedMap`, _not_ `SortedMap`. | Future | Design sketch: [designs/hashed_btree.md](designs/hashed_btree.md). |
 
 ### Recently Completed (May 2026 — Ava)
 
