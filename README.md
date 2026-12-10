@@ -39,7 +39,7 @@ let mut map = OptiMap::<u64, u64>::with_policy(policy);
 
 Pinned constructors (`OptiMap::ipo()`, `OptiMap::tomb()`, etc.) never transition. Sorted containers go through `OptiMap::flat_btree()` or `Hint::Sorted`.
 
-The `HashedMap` trait covers the full `std::HashMap` interface for all hash backends, and `SortedMap` covers ordered operations (first/last, range, pop_first/pop_last). `OptiSet<T>` wraps `OptiMap<T, ()>` with set-specific API.
+The `HashedMap` trait covers the common `std::HashMap` API for all hash backends (it is not exhaustive; for example, it does not provide `try_reserve`). `SortedMap` covers ordered operations (first/last, range, pop_first/pop_last). `OptiSet<T>` wraps `OptiMap<T, ()>` with set-specific API.
 
 ## Usage
 
