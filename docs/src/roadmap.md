@@ -618,7 +618,7 @@ before the key compare, same idea hashbrown uses on the probe path.
 
 `benches/perfect.rs` covers construction + hit-lookup + miss-lookup
 across `PerfectMap` / `PerfectMapUnchecked` / `PerfectSet` /
-`hashbrown::HashMap` / `Byte7_128_TombMap` at N ∈ {10K, 100K, 1M}.
+`hashbrown::HashMap` / `HighTag128_TombMap` at N ∈ {10K, 100K, 1M}.
 Run via `cargo bench --bench perfect`; output lands under
 `target/criterion/` for ad-hoc runs or
 `bench-results/runs/<date>-<sha>-perfect/` when invoked through the
@@ -637,14 +637,12 @@ overnight orchestrator.
 | 100K | construction    |   ~1.5     |   ~1.5    |   ~1.45    |    226    |  172  |
 | 1M   | construction    |   1.33     |   1.35    |    1.34    |     39    |   33  |
 
-Three things this run pinned down:
+Observations from this exploratory run:
 
-1. **PerfectMap is a clear win at large-N hot lookups.** At N=1M,
+1. **PerfectMap led on hits at 1M in this run.** At that size,
    `PerfectMapUnchecked` runs ~2.45× hashbrown and `PerfectMap` (with
-   stored-key compare) runs ~1.4×. The crossover with hashbrown sits
-   somewhere in (100K, 1M) — below it, hashbrown's SIMD probe
-   terminator dominates; above it, cache misses do, and the guaranteed
-   one-indirection of a PHF pays off.
+   stored-key compare) runs ~1.4×. The quick run did not report checked
+   `PerfectMap` hits at 100K, so it does not establish a crossover bracket.
 2. **Miss-lookup is hashbrown's win.** 10K: 3× faster; 1M: ~2× faster.
    Confirms the design rationale for the deferred filter module — the
    composition `if filter.contains(k) { unchecked.get_unchecked(k) }
@@ -655,16 +653,32 @@ Three things this run pinned down:
 
 #### Pin the hashbrown crossover
 
-**Difficulty**: Low (mechanical bench extension) \
-**Expected impact**: real user-facing guidance — "use `PerfectMap`
-when N ≥ X".
+The expanded `u64` hit grid adds 200K, 300K, 500K, 700K, 1.5M, 2M, and
+5M for checked `PerfectMap`, hashbrown, and Tomb. Other variants,
+construction, and misses still use the original three sizes.
 
-The current bench has a hole between 100K and 1M where the hit-
-lookup winner switches. Add intermediate sample points (200K, 300K,
-500K, 700K, 1.5M, 2M, 5M) so the crossover N is pinned to ~100K
-resolution, and the user-doc note can say "above this size,
-`PerfectMap` wins hot reads by R" rather than "somewhere in
-(100K, 1M)."
+Start with a filtered three-map pilot, including setup in the wall-clock
+budget. On a quiet host, this filter selects both controls at every size
+without timing construction or misses:
+
+```sh
+timeout -k 5s 10m cargo bench --bench perfect -- \
+  '^perfect/lookup_hit/(PerfectMap|hashbrown|HighTag128_Tomb)/(10000|100000|200000|300000|500000|700000|1000000|1500000|2000000|5000000)$' \
+  --warm-up-time 0.5 --measurement-time 2 --nresamples 5000 --noplot
+```
+
+Run from the Nix devshell with default features. Each timed iteration
+looks up all N seeded keys; divide its time by N for time per lookup.
+Repeat in separate runs and retain the raw samples. Compare `PerfectMap`
+to each control within each run, reporting the range of paired ratios
+across runs as well as Criterion's within-run intervals. Bracket any
+repeatable reversal with measured sizes; if rankings flip across runs or
+sizes, don't turn them into a single threshold.
+
+The expanded grid has not yet yielded a repeated comparison. Until it
+does, benchmark the actual read workload rather than choosing
+`PerfectMap` by entry count alone. This hit-only comparison does not
+measure whether lookup savings repay the build cost.
 
 #### Larger key types
 
