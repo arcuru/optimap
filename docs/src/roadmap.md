@@ -662,18 +662,23 @@ budget. On a quiet host, this filter selects both controls at every size
 without timing construction or misses:
 
 ```sh
+run_dir=$(mktemp -d)
+CRITERION_HOME="$run_dir" \
 timeout -k 5s 10m cargo bench --bench perfect -- \
   '^perfect/lookup_hit/(PerfectMap|hashbrown|HighTag128_Tomb)/(10000|100000|200000|300000|500000|700000|1000000|1500000|2000000|5000000)$' \
   --warm-up-time 0.5 --measurement-time 2 --nresamples 5000 --noplot
 ```
 
-Run from the Nix devshell with default features. Each timed iteration
-looks up all N seeded keys; divide its time by N for time per lookup.
-Repeat in separate runs and retain the raw samples. Compare `PerfectMap`
-to each control within each run, reporting the range of paired ratios
-across runs as well as Criterion's within-run intervals. Bracket any
-repeatable reversal with measured sizes; if rankings flip across runs or
-sizes, don't turn them into a single threshold.
+Run from the Nix devshell with default features. Each selected map is
+built once per benchmark ID, outside timing. Each timed iteration looks
+up all N seeded keys; divide its time by N for time per lookup. If the
+pilot completes cleanly, run two more passes with the same parameters
+and a fresh `run_dir` for each pass. Retain each directory and its
+console log. Compare `PerfectMap` to each control within each run,
+reporting the range of paired ratios across runs as well as Criterion's
+within-run intervals. Bracket any repeatable reversal with measured
+sizes; if rankings flip across runs or sizes, don't turn them into a
+single threshold.
 
 The expanded grid has not yet yielded a repeated comparison. Until it
 does, benchmark the actual read workload rather than choosing
