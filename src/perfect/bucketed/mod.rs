@@ -258,16 +258,16 @@ where
         self.iter().map(|(_, v)| v)
     }
 
-    /// Approximate space overhead in bits per key for the PHF data
-    /// structure alone (not counting tags or entries). Diagnostic only.
+    /// Bits for the PHF seed and bucket count, divided by the number of
+    /// stored keys. Returns `0.0` for an empty map. Excludes padding, tags,
+    /// entry slots, and other map fields; not a total-memory measurement.
     pub fn phf_bits_per_key(&self) -> f64 {
         self.phf.bits_per_key(self.len)
     }
 
-    /// Total tag-table bits per key, including empty-slot bytes. At
-    /// λ = 4, K = 16 this is `8 · 16/4 = 32` bits/key — the bucketed
-    /// family trades tag-table space for fast construction and SIMD miss
-    /// rejection.
+    /// Tag-table bits, including tags for empty slots, divided by the
+    /// number of stored keys. Returns `0.0` for an empty map. Counts only
+    /// the tag table, not PHF metadata, entry slots, or allocation overhead.
     pub fn tag_bits_per_key(&self) -> f64 {
         if self.len == 0 {
             return 0.0;
@@ -514,6 +514,30 @@ mod tests {
         assert_eq!(m.len(), 0);
         assert!(m.is_empty());
         assert_eq!(m.get(&0), None);
+    }
+
+    #[test]
+    fn map_storage_diagnostics() {
+        let empty = PerfectMapBucketed::<u64, u64>::from_iter_perfect([]).unwrap();
+        assert!(empty.tags.is_empty());
+        assert_eq!(empty.tag_bits_per_key(), 0.0);
+        assert_eq!(empty.phf_bits_per_key(), 0.0);
+
+        let m = PerfectMapBucketed::from_entries(
+            entries_u64(19),
+            foldhash::fast::FixedState::default(),
+            &BucketedConfig::default(),
+        )
+        .unwrap();
+        let stored_keys = m.keys().count();
+        assert_eq!(stored_keys, 19);
+        assert!(m.entries.len() > stored_keys);
+        let tag_bytes = size_of_val(m.tags.as_ref());
+        assert_eq!(
+            m.tag_bits_per_key(),
+            (tag_bytes * 8) as f64 / stored_keys as f64
+        );
+        assert_eq!(m.phf_bits_per_key(), 96.0 / stored_keys as f64);
     }
 
     #[test]

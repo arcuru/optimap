@@ -261,10 +261,11 @@ impl MultilevelBucketedPhf {
         self.level_1.is_some()
     }
 
-    /// Approximate space overhead in bits per key for the PHF structure
-    /// itself (seed + bucket counts + overflow bitset; level-1 seed if
-    /// present). Excludes tag tables and entry arrays — those live in the
-    /// map wrapper. Diagnostic only.
+    /// Bits for the seed and bucket count of each present level, plus the
+    /// full overflow bitset in `u64` words, divided by `n` (the total number
+    /// of keys built across both levels). Returns `0.0` for `n == 0`.
+    /// Excludes struct padding, pointer and enum overhead, and allocator
+    /// overhead, as well as the map's tags and entry slots.
     pub fn bits_per_key(&self, n: usize) -> f64 {
         if n == 0 {
             return 0.0;
@@ -553,16 +554,18 @@ where
         self.iter().map(|(_, v)| v)
     }
 
-    /// Approximate space overhead in bits per key for the PHF data
-    /// structure alone (seed + bucket counts + overflow bitset). Excludes
-    /// tag tables and entries. Diagnostic only.
+    /// PHF metadata bits divided by the total number of stored keys across
+    /// both levels. Returns `0.0` for an empty map. See
+    /// [`MultilevelBucketedPhf::bits_per_key`] for what is counted; this is
+    /// not a total-memory measurement.
     pub fn phf_bits_per_key(&self) -> f64 {
         self.phf.bits_per_key(self.len)
     }
 
-    /// Total tag-table bits per key across both levels, including
-    /// empty-slot bytes. At λ₀ = 8, K = 16 this is ~16 bits/key from
-    /// level 0 plus a small (~0.1 bits/key) contribution from level 1.
+    /// Tag-table bits across both levels, including tags for empty slots,
+    /// divided by the total number of stored keys. Returns `0.0` for an empty
+    /// map. Counts only the tag tables, not PHF metadata (including the
+    /// overflow bitset), entry slots, or allocation overhead.
     pub fn tag_bits_per_key(&self) -> f64 {
         if self.len == 0 {
             return 0.0;
@@ -1021,6 +1024,47 @@ mod tests {
         assert!(m.is_empty());
         assert!(!m.has_level_1());
         assert_eq!(m.get(&0), None);
+    }
+
+    #[test]
+    fn map_storage_diagnostics() {
+        let empty = PerfectMapMultilevelBucketed::<u64, u64>::from_iter_perfect([]).unwrap();
+        assert!(empty.tags_l0.is_empty());
+        assert!(empty.tags_l1.is_empty());
+        assert!(empty.phf.overflow.is_empty());
+        assert_eq!(empty.tag_bits_per_key(), 0.0);
+        assert_eq!(empty.phf_bits_per_key(), 0.0);
+
+        // Exercise both an absent fallback and a populated fallback with a
+        // multiword overflow bitset, using a fixed hash builder.
+        for (n, lambda_0, has_level_1) in [(3, 8.0, false), (5_000, 14.0, true)] {
+            let m = PerfectMapMultilevelBucketed::from_entries(
+                entries_u64(n),
+                foldhash::fast::FixedState::default(),
+                &MultilevelBucketedConfig::default().with_lambda_0(lambda_0),
+            )
+            .unwrap();
+            let stored_keys = m.keys().count();
+            assert_eq!(stored_keys, n as usize);
+            assert!(iter_level(&m.tags_l0, &m.entries_l0).next().is_some());
+            assert_eq!(
+                iter_level(&m.tags_l1, &m.entries_l1).next().is_some(),
+                has_level_1
+            );
+            assert_eq!(m.tags_l1.is_empty(), !has_level_1);
+            assert_eq!(m.phf.overflow.len() > 1, has_level_1);
+            assert!(m.entries_l0.len() + m.entries_l1.len() > stored_keys);
+
+            let tag_bytes = size_of_val(m.tags_l0.as_ref()) + size_of_val(m.tags_l1.as_ref());
+            assert_eq!(
+                m.tag_bits_per_key(),
+                (tag_bytes * 8) as f64 / stored_keys as f64
+            );
+
+            let overflow_bits = size_of_val(m.phf.overflow.as_ref()) * 8;
+            let phf_bits = 96 * (1 + usize::from(has_level_1)) + overflow_bits;
+            assert_eq!(m.phf_bits_per_key(), phf_bits as f64 / stored_keys as f64);
+        }
     }
 
     #[test]
