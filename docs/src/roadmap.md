@@ -651,15 +651,28 @@ Observations from this exploratory run:
    ~25 ms for hashbrown — a 30× gap. Validates "parallel multi-seed
    CHD build" as the highest-value perf item in the queue.
 
-#### Pin the hashbrown crossover
+#### ~~Pin the hashbrown crossover~~ **MEASURED**
 
 The expanded `u64` hit grid adds 200K, 300K, 500K, 700K, 1.5M, 2M, and
-5M for checked `PerfectMap`, hashbrown, and Tomb. Other variants,
-construction, and misses still use the original three sizes.
+5M for checked `PerfectMap`, `hashbrown::HashMap`, and
+`HighTag128_TombMap`. Other variants, construction, and misses still use
+the original three sizes.
 
-Start with a filtered three-map pilot, including setup in the wall-clock
-budget. On a quiet host, this filter selects both controls at every size
-without timing construction or misses:
+**Measurement protocol (December 2026):** three sequential passes (pilot
+plus two repeats) on an AMD Ryzen 9 7900 (Zen 4, 2 × 32 MiB L3 — one
+32 MiB L3 per 6-core CCD), default features with
+`RUSTFLAGS="-C target-cpu=native"` (`rustc 1.96.0-nightly`,
+`a25435bcf`). Each pass ran in a fresh `CRITERION_HOME`, pinned to one
+logical CPU with an idle SMT sibling (`< 0.4 %` sibling busy across all
+three passes; host busy `6.7–6.9 %`, CPU PSI `some avg60 ≤ 0.36 %`).
+Each selected map is built once per benchmark ID outside timing, and
+each timed iteration looks up all `N` seeded keys (dividing iteration
+time by `N` for `ns/lookup`). Criterion used linear-regression `slope`
+estimates for `10K–2M` (`sample_size` 30 at 10K, 20 at 100K–700K, 10 at
+1M–2M) and flat-sampling `mean` at `5M` (`sample_size` 10); `mean` and
+`median` agree with `slope` on every ranking below.
+
+Reproduce on a quiet host from the Nix devshell:
 
 ```sh
 run_dir=$(mktemp -d)
@@ -669,21 +682,76 @@ timeout -k 5s 10m cargo bench --bench perfect -- \
   --warm-up-time 0.5 --measurement-time 2 --nresamples 5000 --noplot
 ```
 
-Run from the Nix devshell with default features. Each selected map is
-built once per benchmark ID, outside timing. Each timed iteration looks
-up all N seeded keys; divide its time by N for time per lookup. If the
-pilot completes cleanly, run two more passes with the same parameters
-and a fresh `run_dir` for each pass. Retain each directory and its
-console log. Compare `PerfectMap` to each control within each run,
-reporting the range of paired ratios across runs as well as Criterion's
-within-run intervals. Bracket any repeatable reversal with measured
-sizes; if rankings flip across runs or sizes, don't turn them into a
-single threshold.
+**Results (`u64 → u64` hit lookup, 3 paired passes):** per-lookup times
+show `min–max` point estimates across the three runs followed by the
+outer envelope `[min_lo, max_hi]` of Criterion's within-run 95 %
+confidence intervals. Paired ratios are computed within each run as
+`control_time / PerfectMap_time` (equivalently
+`PerfectMap_thrpt / control_thrpt`, so `> 1.0×` favors `PerfectMap` and
+`< 1.0×` favors the control), followed by the conservative cross-run CI
+envelope `[min(ctrl_lo / pm_hi), max(ctrl_hi / pm_lo)]`:
 
-The expanded grid has not yet yielded a repeated comparison. Until it
-does, benchmark the actual read workload rather than choosing
-`PerfectMap` by entry count alone. This hit-only comparison does not
-measure whether lookup savings repay the build cost.
+| N | PerfectMap (ns/lookup) | hashbrown (ns/lookup) | HighTag128_Tomb (ns/lookup) | vs hashbrown (ctrl / PM) | vs Tomb (ctrl / PM) | Direction (3 runs) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10K | 3.30–3.36 [3.29, 3.37] | 1.78–1.78 [1.78, 1.79] | 1.67–1.68 [1.67, 1.68] | 0.53–0.54× [0.53, 0.54] | 0.50–0.51× [0.49, 0.51] | Both controls faster (3/3) |
+| 100K | 4.33–4.38 [4.33, 4.39] | 2.57–2.67 [2.56, 2.68] | 2.48–2.52 [2.47, 2.53] | 0.59–0.62× [0.58, 0.62] | 0.57–0.58× [0.57, 0.58] | Both controls faster (3/3) |
+| 200K | 4.70–4.81 [4.67, 4.86] | 2.84–2.97 [2.83, 3.01] | 3.01–3.07 [3.00, 3.09] | 0.59–0.63× [0.58, 0.64] | 0.62–0.65× [0.62, 0.66] | Both controls faster (3/3) |
+| 300K | 4.92–4.98 [4.92, 4.99] | 3.17–3.33 [3.16, 3.34] | 3.26–3.31 [3.26, 3.41] | 0.64–0.67× [0.64, 0.67] | 0.65–0.67× [0.65, 0.69] | Both controls faster (3/3) |
+| 500K | 5.27–5.37 [5.24, 5.39] | 3.85–4.02 [3.82, 4.12] | 3.83–4.02 [3.80, 4.05] | 0.72–0.76× [0.71, 0.79] | 0.71–0.76× [0.71, 0.77] | Both controls faster (3/3) |
+| 700K | 5.45–5.69 [5.43, 5.77] | 4.20–4.49 [4.13, 4.62] | 4.28–4.42 [4.23, 4.49] | 0.75–0.80× [0.74, 0.84] | 0.77–0.78× [0.75, 0.81] | Both controls faster (3/3) |
+| 1M | 6.24–6.46 [6.06, 6.63] | 11.01–11.74 [10.87, 12.33] | 11.19–11.99 [11.03, 12.48] | **1.72–1.88×** [1.64, 2.03] | **1.75–1.86×** [1.67, 1.96] | **PerfectMap faster (3/3)** |
+| 1.5M | 10.33–11.13 [10.11, 11.29] | 11.90–12.09 [11.81, 12.39] | 12.25–12.42 [12.05, 12.55] | **1.09–1.15×** [1.05, 1.18] | **1.12–1.19×** [1.08, 1.23] | **PerfectMap faster (3/3)** |
+| 2M | 16.48–16.64 [16.20, 16.87] | 15.44–15.60 [15.40, 15.82] | 15.84–16.01 [15.68, 16.23] | 0.93–0.94× [0.91, 0.96] | 0.95–0.97× [0.93, 1.002] | hb faster (3/3); Tomb faster (2/3, 1 CI edge overlap) |
+| 5M | 23.65–24.24 [23.55, 24.56] | 17.40–17.58 [17.33, 17.66] | 18.12–18.23 [18.02, 18.36] | 0.72–0.74× [0.71, 0.75] | 0.75–0.77× [0.74, 0.78] | Both controls faster (3/3) |
+
+**Crossover findings and uncertainty:**
+
+1. **There is no single monotonic crossover threshold.** Checked
+   `PerfectMap` outperforms mutable hash maps only inside a bounded
+   intermediate window (`1M` and `1.5M` on this host), then loses again
+   at larger sizes (`2M` and `5M`).
+2. **Lower reversal bracket: `(700K, 1M]` against both controls.** From
+   `10K` through `700K`, both `hashbrown` and `HighTag128_Tomb` beat
+   `PerfectMap` in 3/3 runs with wide non-overlapping 95 % intervals. At
+   `1M`, `PerfectMap` jumps to `1.72–1.88×` vs `hashbrown` and
+   `1.75–1.86×` vs `Tomb` (3/3 runs, all intervals well above `1.0×`),
+   narrowing at `1.5M` to `1.09–1.15×` vs `hashbrown` and `1.12–1.19×`
+   vs `Tomb` (3/3 runs, non-overlapping).
+3. **Upper reversal bracket: `(1.5M, 2M]` vs `hashbrown` and
+   `(1.5M, 5M]` (likely `(1.5M, 2M]`) vs `HighTag128_Tomb`.** At `2M`,
+   `hashbrown` cleanly leads in 3/3 runs (`0.93–0.94×`, conservative CI
+   `[0.91, 0.96]`). Against `HighTag128_Tomb` at `2M`, all three run
+   point estimates favor `Tomb` (`0.95–0.97×`); two repeats have
+   strictly separated within-run 95 % intervals (`[0.937, 0.968]` and
+   `[0.956, 0.986]`), while the pilot overlaps by `0.03 ns` at the
+   interval boundary (`Tomb` upper `16.233 ns` vs `PerfectMap` lower
+   `16.202 ns`, conservative ratio CI `[0.929, 1.002]`). By `5M`, both
+   controls cleanly lead in 3/3 runs (`0.72–0.74×` vs `hashbrown`,
+   `0.75–0.77×` vs `Tomb`).
+4. **Likely cause (table-sizing and L3-capacity hypothesis, not
+   counter-measured):** Both `hashbrown` and `HighTag128_Tomb` use
+   power-of-2 bucket arrays with `7/8` max load (`17 B/slot` for
+   `(u64, u64)` plus control byte). Between `700K` and `1M`, their
+   allocations double from `2^20` slots (`~17 MiB`) to `2^21` slots
+   (`~34 MiB`), crossing this CPU's `32 MiB` per-CCD L3 cache right
+   where their per-lookup times jump from `~4.3 ns` to `~11–12 ns`.
+   Dense `PerfectMap` (`16 B/entry` slots + `0.8 B/entry` CHD
+   displacements, no power-of-2 rounding) stays around `~16 MiB` at `1M`
+   and `~24 MiB` at `1.5M`, then reaches `~32 MiB` (plus `15.3 MiB` of
+   lookup keys) at `2M`. Once both tables spill into DRAM, CHD's two
+   dependent random accesses (displacement table → slot) appear to lose
+   to Swiss-table's compact control-byte probe plus single KV fetch.
+5. **Guidance and limits:** Do not select checked `PerfectMap` for `u64`
+   keys via a fixed "use above `N`" rule. Its hit win is a
+   cache-residency window tied to L3 size, `sizeof((K, V))`, and
+   power-of-2 resize steps — not a permanent large-`N` advantage. For
+   small L3-resident maps (`≤ 700K` here) or DRAM-resident maps
+   (`≥ 2M` here), `hashbrown` and `HighTag128_Tomb` are faster on `u64`
+   hits without CHD's build cost. This comparison covers checked `u64`
+   hits only; it does not measure misses (where mutable maps win),
+   `PerfectMapUnchecked`, larger keys (`String`), or whether read
+   savings amortize construction time. Benchmark the actual key type,
+   working set, and target CPU before choosing `PerfectMap`.
 
 #### Larger key types
 
