@@ -26,12 +26,19 @@
 //! - `hashbrown::HashMap` — the reference incumbent
 //! - `HighTag128_TombMap` — `MapType::Tomb`, OptiMap's `Auto` default
 //!
-//! All u64 → u64 (or u64-only for `PerfectSet`), N ∈ {10K, 100K, 1M}.
+//! All u64 → u64 (or u64-only for `PerfectSet`), at 10K, 100K, and 1M.
+//! Checked `PerfectMap`, hashbrown, and Tomb also cover intermediate and
+//! larger sizes for the hit-lookup crossover comparison.
 
 mod bench_helpers;
 
 use bench_helpers::{make_miss_keys, make_random_keys};
-use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::measurement::WallTime;
+use criterion::{
+    Bencher, BenchmarkGroup, BenchmarkId, Criterion, Throughput, black_box, criterion_group,
+    criterion_main,
+};
+use std::cell::OnceCell;
 
 use optimap::matrix_types::HighTag128_TombMap;
 use optimap::{
@@ -40,6 +47,9 @@ use optimap::{
 };
 
 const SIZES: &[usize] = &[10_000, 100_000, 1_000_000];
+const SIZES_HIT: &[usize] = &[
+    10_000, 100_000, 200_000, 300_000, 500_000, 700_000, 1_000_000, 1_500_000, 2_000_000, 5_000_000,
+];
 
 fn sample_size_for(n: usize) -> usize {
     if n >= 1_000_000 {
@@ -163,62 +173,117 @@ fn bench_construction(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_lookup<T>(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    keys: &[u64],
+    build: impl Fn() -> T,
+    mut lookup: impl FnMut(&mut Bencher<'_>, &[u64], &T),
+) {
+    // Criterion calls back repeatedly during warmup and sampling. Build once
+    // per selected ID, outside timing, and drop before the next ID runs.
+    let container = OnceCell::new();
+    group.bench_with_input(id, &keys, |b, &ks| {
+        lookup(b, ks, container.get_or_init(&build));
+    });
+}
+
 // ── Hit lookup ────────────────────────────────────────────────────────────
 
 fn bench_lookup_hit(c: &mut Criterion) {
     let mut group = c.benchmark_group("perfect/lookup_hit");
 
-    for &n in SIZES {
+    for &n in SIZES_HIT {
         let keys = make_random_keys(n, 42);
         let entries: Vec<(u64, u64)> = keys.iter().map(|&k| (k, k.wrapping_mul(31))).collect();
-
-        // Pre-build all containers once per N.
-        let pm = PerfectMap::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap();
-        let pms = PerfectMapSparse::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap();
-        let pmu =
-            PerfectMapUnchecked::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap();
-        let ps = PerfectSet::<u64>::from_iter_perfect(keys.iter().copied()).unwrap();
-        let pmb =
-            PerfectMapBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap();
-        let psb = PerfectSetBucketed::<u64>::from_iter_perfect(keys.iter().copied()).unwrap();
-        let pmml =
-            PerfectMapMultilevelBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied())
-                .unwrap();
-        let psml =
-            PerfectSetMultilevelBucketed::<u64>::from_iter_perfect(keys.iter().copied()).unwrap();
-        let hb: hashbrown::HashMap<u64, u64> = entries.iter().copied().collect();
-        let mut tomb = HighTag128_TombMap::<u64, u64>::with_capacity(n);
-        for &(k, v) in &entries {
-            tomb.insert(k, v);
-        }
 
         group.throughput(Throughput::Elements(n as u64));
         group.sample_size(sample_size_for(n));
 
-        group.bench_with_input(BenchmarkId::new("PerfectMap", n), &keys, |b, ks| {
-            b.iter(|| {
-                let mut sum = 0u64;
-                for &k in ks {
-                    sum = sum.wrapping_add(*pm.get(&k).unwrap_or(&0));
-                }
-                black_box(sum);
-            });
-        });
+        // Construct only selected maps, outside the timed lookup loops.
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("PerfectMap", n),
+            &keys,
+            || PerfectMap::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap(),
+            |b, ks, pm| {
+                b.iter(|| {
+                    let mut sum = 0u64;
+                    for &k in ks {
+                        sum = sum.wrapping_add(*pm.get(&k).unwrap_or(&0));
+                    }
+                    black_box(sum);
+                });
+            },
+        );
 
-        group.bench_with_input(BenchmarkId::new("PerfectMapSparse", n), &keys, |b, ks| {
-            b.iter(|| {
-                let mut sum = 0u64;
-                for &k in ks {
-                    sum = sum.wrapping_add(*pms.get(&k).unwrap_or(&0));
-                }
-                black_box(sum);
-            });
-        });
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("hashbrown", n),
+            &keys,
+            || {
+                let map: hashbrown::HashMap<u64, u64> = entries.iter().copied().collect();
+                map
+            },
+            |b, ks, hb| {
+                b.iter(|| {
+                    let mut sum = 0u64;
+                    for &k in ks {
+                        sum = sum.wrapping_add(*hb.get(&k).unwrap_or(&0));
+                    }
+                    black_box(sum);
+                });
+            },
+        );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("HighTag128_Tomb", n),
+            &keys,
+            || {
+                let mut tomb = HighTag128_TombMap::<u64, u64>::with_capacity(n);
+                for &(k, v) in &entries {
+                    tomb.insert(k, v);
+                }
+                tomb
+            },
+            |b, ks, tomb| {
+                b.iter(|| {
+                    let mut sum = 0u64;
+                    for &k in ks {
+                        sum = sum.wrapping_add(*tomb.get(&k).unwrap_or(&0));
+                    }
+                    black_box(sum);
+                });
+            },
+        );
+
+        if !SIZES.contains(&n) {
+            continue;
+        }
+
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("PerfectMapSparse", n),
+            &keys,
+            || PerfectMapSparse::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap(),
+            |b, ks, pms| {
+                b.iter(|| {
+                    let mut sum = 0u64;
+                    for &k in ks {
+                        sum = sum.wrapping_add(*pms.get(&k).unwrap_or(&0));
+                    }
+                    black_box(sum);
+                });
+            },
+        );
+
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectMapUnchecked", n),
             &keys,
-            |b, ks| {
+            || PerfectMapUnchecked::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap(),
+            |b, ks, pmu| {
                 b.iter(|| {
                     let mut sum = 0u64;
                     for &k in ks {
@@ -229,44 +294,67 @@ fn bench_lookup_hit(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(BenchmarkId::new("PerfectSet", n), &keys, |b, ks| {
-            b.iter(|| {
-                let mut count = 0u64;
-                for &k in ks {
-                    if ps.contains(&k) {
-                        count += 1;
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("PerfectSet", n),
+            &keys,
+            || PerfectSet::<u64>::from_iter_perfect(keys.iter().copied()).unwrap(),
+            |b, ks, ps| {
+                b.iter(|| {
+                    let mut count = 0u64;
+                    for &k in ks {
+                        if ps.contains(&k) {
+                            count += 1;
+                        }
                     }
-                }
-                black_box(count);
-            });
-        });
+                    black_box(count);
+                });
+            },
+        );
 
-        group.bench_with_input(BenchmarkId::new("PerfectMapBucketed", n), &keys, |b, ks| {
-            b.iter(|| {
-                let mut sum = 0u64;
-                for &k in ks {
-                    sum = sum.wrapping_add(*pmb.get(&k).unwrap_or(&0));
-                }
-                black_box(sum);
-            });
-        });
-
-        group.bench_with_input(BenchmarkId::new("PerfectSetBucketed", n), &keys, |b, ks| {
-            b.iter(|| {
-                let mut count = 0u64;
-                for &k in ks {
-                    if psb.contains(&k) {
-                        count += 1;
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("PerfectMapBucketed", n),
+            &keys,
+            || PerfectMapBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap(),
+            |b, ks, pmb| {
+                b.iter(|| {
+                    let mut sum = 0u64;
+                    for &k in ks {
+                        sum = sum.wrapping_add(*pmb.get(&k).unwrap_or(&0));
                     }
-                }
-                black_box(count);
-            });
-        });
+                    black_box(sum);
+                });
+            },
+        );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("PerfectSetBucketed", n),
+            &keys,
+            || PerfectSetBucketed::<u64>::from_iter_perfect(keys.iter().copied()).unwrap(),
+            |b, ks, psb| {
+                b.iter(|| {
+                    let mut count = 0u64;
+                    for &k in ks {
+                        if psb.contains(&k) {
+                            count += 1;
+                        }
+                    }
+                    black_box(count);
+                });
+            },
+        );
+
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectMapMultilevelBucketed", n),
             &keys,
-            |b, ks| {
+            || {
+                PerfectMapMultilevelBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied())
+                    .unwrap()
+            },
+            |b, ks, pmml| {
                 b.iter(|| {
                     let mut sum = 0u64;
                     for &k in ks {
@@ -277,10 +365,15 @@ fn bench_lookup_hit(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectSetMultilevelBucketed", n),
             &keys,
-            |b, ks| {
+            || {
+                PerfectSetMultilevelBucketed::<u64>::from_iter_perfect(keys.iter().copied())
+                    .unwrap()
+            },
+            |b, ks, psml| {
                 b.iter(|| {
                     let mut count = 0u64;
                     for &k in ks {
@@ -292,26 +385,6 @@ fn bench_lookup_hit(c: &mut Criterion) {
                 });
             },
         );
-
-        group.bench_with_input(BenchmarkId::new("hashbrown", n), &keys, |b, ks| {
-            b.iter(|| {
-                let mut sum = 0u64;
-                for &k in ks {
-                    sum = sum.wrapping_add(*hb.get(&k).unwrap_or(&0));
-                }
-                black_box(sum);
-            });
-        });
-
-        group.bench_with_input(BenchmarkId::new("HighTag128_Tomb", n), &keys, |b, ks| {
-            b.iter(|| {
-                let mut sum = 0u64;
-                for &k in ks {
-                    sum = sum.wrapping_add(*tomb.get(&k).unwrap_or(&0));
-                }
-                black_box(sum);
-            });
-        });
     }
 
     group.finish();
@@ -327,42 +400,33 @@ fn bench_lookup_miss(c: &mut Criterion) {
         let miss_keys = make_miss_keys(n);
         let entries: Vec<(u64, u64)> = keys.iter().map(|&k| (k, k.wrapping_mul(31))).collect();
 
-        let pm = PerfectMap::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap();
-        let pms = PerfectMapSparse::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap();
-        let ps = PerfectSet::<u64>::from_iter_perfect(keys.iter().copied()).unwrap();
-        let pmb =
-            PerfectMapBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap();
-        let psb = PerfectSetBucketed::<u64>::from_iter_perfect(keys.iter().copied()).unwrap();
-        let pmml =
-            PerfectMapMultilevelBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied())
-                .unwrap();
-        let psml =
-            PerfectSetMultilevelBucketed::<u64>::from_iter_perfect(keys.iter().copied()).unwrap();
-        let hb: hashbrown::HashMap<u64, u64> = entries.iter().copied().collect();
-        let mut tomb = HighTag128_TombMap::<u64, u64>::with_capacity(n);
-        for &(k, v) in &entries {
-            tomb.insert(k, v);
-        }
-
         group.throughput(Throughput::Elements(n as u64));
         group.sample_size(sample_size_for(n));
 
-        group.bench_with_input(BenchmarkId::new("PerfectMap", n), &miss_keys, |b, ks| {
-            b.iter(|| {
-                let mut count = 0u64;
-                for &k in ks {
-                    if pm.get(&k).is_none() {
-                        count += 1;
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("PerfectMap", n),
+            &miss_keys,
+            || PerfectMap::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap(),
+            |b, ks, pm| {
+                b.iter(|| {
+                    let mut count = 0u64;
+                    for &k in ks {
+                        if pm.get(&k).is_none() {
+                            count += 1;
+                        }
                     }
-                }
-                black_box(count);
-            });
-        });
+                    black_box(count);
+                });
+            },
+        );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectMapSparse", n),
             &miss_keys,
-            |b, ks| {
+            || PerfectMapSparse::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap(),
+            |b, ks, pms| {
                 b.iter(|| {
                     let mut count = 0u64;
                     for &k in ks {
@@ -375,22 +439,30 @@ fn bench_lookup_miss(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(BenchmarkId::new("PerfectSet", n), &miss_keys, |b, ks| {
-            b.iter(|| {
-                let mut count = 0u64;
-                for &k in ks {
-                    if !ps.contains(&k) {
-                        count += 1;
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("PerfectSet", n),
+            &miss_keys,
+            || PerfectSet::<u64>::from_iter_perfect(keys.iter().copied()).unwrap(),
+            |b, ks, ps| {
+                b.iter(|| {
+                    let mut count = 0u64;
+                    for &k in ks {
+                        if !ps.contains(&k) {
+                            count += 1;
+                        }
                     }
-                }
-                black_box(count);
-            });
-        });
+                    black_box(count);
+                });
+            },
+        );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectMapBucketed", n),
             &miss_keys,
-            |b, ks| {
+            || PerfectMapBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied()).unwrap(),
+            |b, ks, pmb| {
                 b.iter(|| {
                     let mut count = 0u64;
                     for &k in ks {
@@ -403,10 +475,12 @@ fn bench_lookup_miss(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectSetBucketed", n),
             &miss_keys,
-            |b, ks| {
+            || PerfectSetBucketed::<u64>::from_iter_perfect(keys.iter().copied()).unwrap(),
+            |b, ks, psb| {
                 b.iter(|| {
                     let mut count = 0u64;
                     for &k in ks {
@@ -419,10 +493,15 @@ fn bench_lookup_miss(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectMapMultilevelBucketed", n),
             &miss_keys,
-            |b, ks| {
+            || {
+                PerfectMapMultilevelBucketed::<u64, u64>::from_iter_perfect(entries.iter().copied())
+                    .unwrap()
+            },
+            |b, ks, pmml| {
                 b.iter(|| {
                     let mut count = 0u64;
                     for &k in ks {
@@ -435,10 +514,15 @@ fn bench_lookup_miss(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("PerfectSetMultilevelBucketed", n),
             &miss_keys,
-            |b, ks| {
+            || {
+                PerfectSetMultilevelBucketed::<u64>::from_iter_perfect(keys.iter().copied())
+                    .unwrap()
+            },
+            |b, ks, psml| {
                 b.iter(|| {
                     let mut count = 0u64;
                     for &k in ks {
@@ -451,22 +535,39 @@ fn bench_lookup_miss(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(BenchmarkId::new("hashbrown", n), &miss_keys, |b, ks| {
-            b.iter(|| {
-                let mut count = 0u64;
-                for &k in ks {
-                    if hb.get(&k).is_none() {
-                        count += 1;
+        bench_lookup(
+            &mut group,
+            BenchmarkId::new("hashbrown", n),
+            &miss_keys,
+            || {
+                let map: hashbrown::HashMap<u64, u64> = entries.iter().copied().collect();
+                map
+            },
+            |b, ks, hb| {
+                b.iter(|| {
+                    let mut count = 0u64;
+                    for &k in ks {
+                        if hb.get(&k).is_none() {
+                            count += 1;
+                        }
                     }
-                }
-                black_box(count);
-            });
-        });
+                    black_box(count);
+                });
+            },
+        );
 
-        group.bench_with_input(
+        bench_lookup(
+            &mut group,
             BenchmarkId::new("HighTag128_Tomb", n),
             &miss_keys,
-            |b, ks| {
+            || {
+                let mut tomb = HighTag128_TombMap::<u64, u64>::with_capacity(n);
+                for &(k, v) in &entries {
+                    tomb.insert(k, v);
+                }
+                tomb
+            },
+            |b, ks, tomb| {
                 b.iter(|| {
                     let mut count = 0u64;
                     for &k in ks {
