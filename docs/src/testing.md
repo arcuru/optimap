@@ -1,14 +1,20 @@
 # Testing & Fuzzing
 
-OptiMap has three layers of testing: unit/integration tests, property-based differential tests (proptest), and coverage-guided fuzzing (cargo-fuzz).
+OptiMap uses unit and integration tests (including property-based differential tests), coverage-guided fuzzing, and Miri.
 
 ## Quick Reference
 
 ```bash
-cargo test                              # Run everything (unit + proptest)
-cargo test --test proptest_hashmap      # Just hash map differential tests
-cargo test --test proptest_btree        # Just FlatBTree differential tests
-cargo test --test stress                # Just the original stress tests
+nix develop                             # Enter the development shell from the repo root
+just test                               # nextest: unit and integration tests, no doctests
+just test --test raw_entry              # Run one integration test target
+just test-doc                           # Rustdoc doctests only
+just test-all                           # nextest plus doctests
+just ci                                 # Format check, lint, test-all, API docs, mdBook build
+just doc-test                           # Rustdoc doctests plus mdBook code examples
+# just ci builds the book but does not run its code examples.
+
+# With cargo-fuzz installed separately
 cargo fuzz list                         # List all fuzz targets
 cargo fuzz run fuzz_btree               # Open-ended fuzz run (Ctrl-C to stop)
 cargo fuzz run fuzz_btree -- -max_total_time=3600  # Time-bounded (1 hour)
@@ -19,56 +25,53 @@ RUSTFLAGS="" MIRIFLAGS="-Zmiri-disable-isolation" cargo miri test
 
 ## Unit & Integration Tests
 
-Standard Rust tests in `src/` (291 unit tests) and `tests/` (12 stress + 66 set trait + proptest integration tests). These are deterministic, fast, and run on every `cargo test`.
+Unit tests live alongside the implementation in `src/`; integration tests live in `tests/`. List the tests available in your checkout and build configuration:
 
-`tests/stress.rs` compares `UnorderedFlatMap` against `std::HashMap` over 10,000 random operations with a fixed seed. `tests/set_trait.rs` validates all 8 set types through the `Set` trait interface.
+```bash
+cargo nextest list
+cargo nextest list --test raw_entry --test alloc_stress
+```
+
+- `tests/stress.rs` includes a fixed-seed comparison of `UnorderedFlatMap` against `std::HashMap`.
+- `tests/map_trait.rs` and `tests/set_trait.rs` exercise the map and set traits.
+- `tests/raw_entry.rs` covers raw-entry lookups (including custom equality), occupied and vacant mutations, and drop behavior.
+- `tests/alloc_stress.rs` uses a counting allocator to check alignment and that map lifecycle and capacity scenarios release their allocations. It is excluded under Miri, which has its own memory checks.
 
 ## Property-Based Differential Tests (proptest)
 
-**Files:** `tests/proptest_hashmap.rs`, `tests/proptest_btree.rs`
+Each suite generates operation sequences and applies them to OptiMap implementations and a standard library reference. It compares operation results and lengths along the way, then compares the final contents.
 
-**Idea:** Generate random sequences of map operations, apply them to both our implementation and the standard library reference (`HashMap` or `BTreeMap`), and assert identical results after every operation.
-
-### How It Works
-
-Each test defines an `Op` enum representing map operations:
-
-- **Hash maps** (13 ops): `Insert`, `Remove`, `Get`, `GetKeyValue`, `GetMut`, `RemoveEntry`, `ContainsKey`, `Clear`, `Reserve`, `ShrinkToFit`, `Retain`, `Drain`, `IterCollect`
-- **FlatBTree** (19 ops): all of the above plus `IterSorted`, `FirstKeyValue`, `LastKeyValue`, `PopFirst`, `PopLast`, `Range`, `EntryOrInsert`, `EntryOrDefault`, `EntryAndModify`
-
-Key types are intentionally small (`u16` for hash maps, `u8` for FlatBTree) to maximize collisions, overflow probing, tombstone reuse, and node splits/merges.
-
-### What Gets Checked
-
-After every operation:
-
-- Return values match the reference implementation
-- `len()` matches
-- At the end of the sequence: full iteration contents match (sorted for hash maps, sorted-order for FlatBTree)
+- `tests/proptest_hashmap.rs` compares hash-map operations against `std::collections::HashMap`.
+- `tests/proptest_btree.rs` compares `FlatBTree` against `std::collections::BTreeMap`, including ordered operations such as range queries, `split_off`, and `append`.
+- `tests/proptest_raw_entry.rs` mixes ordinary map operations with raw-entry reads, inserts, replacements, and removals, comparing against `std::collections::HashMap`.
 
 ### Configuration
 
-Each test runs **500 cases** (configurable in the `proptest_config`). Each case generates up to 500 operations. Insert/remove/get are weighted heavily; structural ops (clear, drain, retain) are less frequent.
+The hash-map and FlatBTree suites set `with_cases(500)` per property; the raw-entry suite sets `with_cases(200)`. These explicit values take precedence over `PROPTEST_CASES`, which sets proptest's default. For a deeper local run, temporarily raise `with_cases` in the relevant suite. The sequence length is configured separately in each property's `vec` strategy.
+
+```bash
+# Inspect the configured case counts
+grep -n 'ProptestConfig::with_cases' tests/proptest_*.rs
+
+# List or run the differential test targets
+cargo nextest list --test proptest_hashmap --test proptest_btree --test proptest_raw_entry
+just test --test proptest_hashmap --test proptest_btree --test proptest_raw_entry
+```
 
 ### Failure Behavior
 
 When proptest finds a failing case, it:
 
-1. **Shrinks** the input automatically — a 300-op failure might reduce to 3 ops
-2. **Persists** the minimal seed to `tests/proptest-regressions/<test>/<fn>.txt`
-3. **Replays** persisted regressions on every subsequent `cargo test`
-
-The regression files should be committed to git so failures are reproduced in CI. The directory only appears after the first failure — if you don't see it, no bugs have been found.
-
-### Running
+1. **Shrinks** the failing input to a smaller example when possible.
+2. **Persists** the seed for the failing case beside the suite, for example in `tests/proptest_btree.proptest-regressions`. The comment on the seed line shows the shrunk input.
+3. **Replays** saved seeds before generating new cases when the property runs again.
 
 ```bash
-# All proptest tests (included in normal cargo test)
-cargo test --test proptest_hashmap --test proptest_btree
-
-# Increase case count for deeper local testing
-PROPTEST_CASES=5000 cargo test --test proptest_hashmap
+# Re-run just the FlatBTree property, including its tracked regression seeds
+cargo test --test proptest_btree flatbtree_vs_btreemap -- --exact
 ```
+
+Commit new regression seeds with the fix so other checkouts can replay them. A missing file only means there are no saved seeds at that path.
 
 ## Coverage-Guided Fuzzing (cargo-fuzz)
 
@@ -149,6 +152,7 @@ fuzz/
     ├── fuzz_hashmap_splitsies.rs
     ├── fuzz_hashmap_ipo.rs
     ├── fuzz_hashmap_ipo64.rs
+    ├── fuzz_hashmap_ipo64_byte7.rs
     ├── fuzz_hashmap_gaps.rs
     └── fuzz_btree.rs
 ```
@@ -157,26 +161,13 @@ fuzz/
 
 [Miri](https://github.com/rust-lang/miri) is an interpreter for Rust's MIR that detects undefined behavior: out-of-bounds access, use-after-free, misaligned pointers, violation of aliasing rules, incorrect deallocation, and more. It is the gold standard for validating `unsafe` code.
 
-OptiMap has **841 `unsafe` blocks** across 19 files — SIMD group operations, raw pointer arithmetic in FlatBTree nodes, manual memory layout, and aligned allocation. Miri validates all of it.
+Use Miri to check exercised `unsafe` paths, such as FlatBTree node manipulation and manually laid-out allocations. It does not prove that untested paths are sound.
 
 ### How It Works
 
 All SIMD intrinsics (`_mm_*`, `_mm256_*`, `_mm512_*`) are gated on `#[cfg(all(target_arch = "x86_64", not(miri)))]`. Under Miri, scalar fallback implementations activate via `#[cfg(any(not(target_arch = "x86_64"), miri))]`. These scalar fallbacks are functionally identical — they produce the same bitmasks via byte loops instead of SSE2/AVX2/AVX-512 instructions.
 
 This means Miri tests the same algorithms and memory access patterns as production, just with scalar group matching instead of SIMD.
-
-### Coverage
-
-All tests pass under Miri with **zero UB in production code**:
-
-| Test suite                             | Tests         | Miri time |
-| -------------------------------------- | ------------- | --------- |
-| Unit tests (`src/`)                    | 291           | ~31 min   |
-| Stress tests (`tests/stress.rs`)       | 12            | ~46 min   |
-| Set trait tests (`tests/set_trait.rs`) | 66            | ~24 min   |
-| Proptest (`tests/proptest_btree.rs`)   | 1 (500 cases) | ~hours    |
-
-**Designs covered:** all 5 hash maps (UFM, Splitsies, IPO, IPO64, Gaps), FlatBTree, both smart wrappers (OptiMap, OptiSet — sorted code goes through `OptiMap::flat_btree()` / `OptiSet::flat_btree()`), GenericSet, and the `Map`/`Set`/`SortedMap`/`SortedSet` trait implementations.
 
 ### Bugs Found
 
@@ -189,9 +180,9 @@ One UB was found and fixed: group test helpers allocated memory with alignment 1
 # Must disable isolation (proptest needs getcwd)
 RUSTFLAGS="" MIRIFLAGS="-Zmiri-disable-isolation" cargo miri test
 
-# Run a specific test suite under Miri
-RUSTFLAGS="" cargo miri test --lib              # Unit tests only (~31 min)
-RUSTFLAGS="" cargo miri test --test stress      # Stress tests only (~46 min)
+# List the tests built under Miri or run a specific suite
+RUSTFLAGS="" MIRIFLAGS="-Zmiri-disable-isolation" cargo miri test -- --list
+RUSTFLAGS="" MIRIFLAGS="-Zmiri-disable-isolation" cargo miri test --test stress
 ```
 
 Note: `RUSTFLAGS=""` is needed because the flake sets `-C target-cpu=native`, which Miri (as an interpreter) cannot use.
@@ -205,11 +196,11 @@ The four testing layers complement each other:
 | Unit/stress tests | Regressions, known edge cases | Milliseconds | Hardcoded |
 | Proptest | Logic bugs, with minimal repro | Seconds | Auto-shrunk, persisted |
 | cargo-fuzz | Deep bugs in rare code paths | Hours-days | Raw bytes, needs manual tmin |
-| Miri | Undefined behavior in `unsafe` code | ~30-60 min | Stack trace to exact UB |
+| Miri | Undefined behavior on exercised paths | Slower than native tests | Interpreter diagnostic and stack trace |
 
 **Recommended workflow:**
 
-- `cargo test` on every change (includes proptest)
-- `cargo miri test --lib` after touching any `unsafe` code
+- `just test-all` on every change (includes proptest and doctests), and `just ci` before submitting
+- Run the relevant tests under Miri after touching `unsafe` code
 - Periodic long fuzz runs (overnight/weekend) on a beefy machine
-- When adding a new operation to the `Map` or `SortedMap` trait, add it to all three: the Op enums in proptest, the Op enums in fuzz harnesses, and a basic unit test
+- When adding a map operation, cover it in the relevant unit tests, proptest operation strategies, and fuzz harnesses
