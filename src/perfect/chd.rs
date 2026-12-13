@@ -25,8 +25,7 @@
 //!   bytes (`~0.8` B/key; `0` when `n = 0`). The `seed`, `m`, slice header,
 //!   and struct padding live inline, and allocator metadata/rounding is
 //!   outside requested bytes. In dense `PerfectMap<u64, u64>`, total retained
-//!   requested heap bytes are `16 * n + 4 * ceil(n / 5)` (`16.80` B/key at
-//!   `n ∈ {1_000, 7_168, 7_169, 100_000}`, `0` at `n = 0`), while
+//!   requested heap bytes are `16 * n + 4 * ceil(n / 5)`.
 //!   For `n = 0`, requested bytes and the diagnostic are both `0` (`0.00`
 //!   bits/key). For nonempty examples, requested heap is `16.80` B/key after
 //!   rounding, while `phf_bits_per_key()` reports `6.46`, `6.41`, `6.41`, and
