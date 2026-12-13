@@ -117,14 +117,15 @@ impl AllocSnapshot {
 }
 
 /// Run `f` and assert that its live-allocation snapshot returns to baseline.
-fn assert_no_leak(label: &str, f: impl FnOnce()) {
+fn assert_no_leak<T>(label: &str, f: impl FnOnce() -> T) -> T {
     let before = AllocSnapshot::now();
-    f();
+    let result = f();
     let after = AllocSnapshot::now();
     assert_eq!(
         before, after,
         "{label}: alloc drift {before:?} -> {after:?}"
     );
+    result
 }
 
 // ── Shared exercise bodies ─────────────────────────────────────────────────
@@ -214,6 +215,79 @@ fn churn_cycles<M: Cap>(label: &str) {
     });
 }
 
+#[cfg(not(feature = "parallel-build"))]
+fn retained_footprint() {
+    use optimap::{PerfectMap, matrix_types::HighTag128_TombMap};
+
+    for n in [0, 1_000, 7_168, 7_169, 100_000] {
+        // An odd multiplier gives distinct nonzero keys, leaving zero for a miss.
+        let entries: Vec<_> = (1..=n as u64)
+            .map(|i| {
+                let k = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                (k, k.wrapping_mul(31))
+            })
+            .collect();
+
+        // All three maps have the same lookup surface, but report different
+        // geometry. Keep the input and output outside each snapshot window.
+        macro_rules! measure {
+            ($label:literal, $map:ident = $build:expr, $geometry:literal = $size:expr $(, $metric:ident = $phf:expr)?) => {{
+                let label = format!("n={n} map={}", $label);
+                let (retained, size $(, $metric)?) = assert_no_leak(&label, || {
+                    let before = AllocSnapshot::now();
+                    let $map = $build;
+                    let live = AllocSnapshot::now();
+                    let retained = live.bytes.checked_sub(before.bytes)
+                        .unwrap_or_else(|| panic!("{label}: live bytes decreased"));
+                    if n == 0 {
+                        assert_eq!(live, before, "{label}: empty map retained allocations");
+                    } else {
+                        assert!(retained >= n * size_of::<(u64, u64)>(), "{label}: below payload size");
+                    }
+                    assert_eq!($map.len(), n, "{label}");
+                    for (k, v) in &entries {
+                        assert_eq!($map.get(k), Some(v), "{label}: key {k}");
+                    }
+                    assert_eq!($map.get(&0_u64), None, "{label}: absent key");
+                    (retained, $size $(, $phf)?)
+                });
+                println!("{label} {}={size} retained_requested_bytes={retained}", $geometry);
+                $(println!("{label} {}={:.6}", stringify!($metric), $metric);)?
+            }};
+        }
+
+        measure!(
+            "PerfectMap",
+            map = PerfectMap::from_iter_perfect(entries.iter().copied())
+                .expect("checked PerfectMap build"),
+            "dense_len" = map.len(),
+            phf_only_bits_per_key = map.phf_bits_per_key()
+        );
+        measure!(
+            "HighTag128_TombMap",
+            map = {
+                let mut map = HighTag128_TombMap::with_capacity(n);
+                for &(k, v) in &entries {
+                    map.insert(k, v);
+                }
+                map
+            },
+            "capacity" = map.capacity()
+        );
+        measure!(
+            "hashbrown",
+            map = {
+                let mut map = hashbrown::HashMap::with_capacity(n);
+                for &(k, v) in &entries {
+                    map.insert(k, v);
+                }
+                map
+            },
+            "capacity" = map.capacity()
+        );
+    }
+}
+
 // ── Single test driving every scenario ─────────────────────────────────────
 
 #[test]
@@ -276,4 +350,10 @@ fn all_scenarios() {
         observed >= 8,
         "expected ≥ 8-byte alignment from some bucket allocation, got {observed}"
     );
+
+    // Rayon may keep allocations alive beyond a build, invalidating the snapshots.
+    #[cfg(not(feature = "parallel-build"))]
+    if std::env::var_os("OPTIMAP_RETAINED").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        retained_footprint();
+    }
 }
