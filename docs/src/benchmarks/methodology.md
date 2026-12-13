@@ -38,7 +38,9 @@ benches/
 
 ### sweep.rs (ankerl-style)
 
-Standalone binary (not criterion). Sweeps all 7 designs across 362 log-spaced N-points from 100 to 10M. Each point runs 5 trials with calibrated minimum measurement time; reports median ns/op. Outputs CSV to stdout.
+Standalone binary (not criterion). Sweeps all 7 designs across 362 log-spaced N-points from 100 to 10M. Reports median ns/op per point over 5 trials by default. Outputs CSV to stdout.
+
+In both `sweep.rs` and `sweep_btree.rs`, lookup hits, lookup misses, and iteration use a pilot measurement to choose how much work to repeat in each timed trial. Insert and remove time fixed work without calibration: insert times each incremental batch once per full sweep trial, and remove times one batch of up to 50,000 keys from a freshly built map per trial.
 
 Operations: insert, lookup_hit, lookup_miss, remove, iterate.
 
