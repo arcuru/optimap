@@ -1,4 +1,4 @@
-use optimap::matrix_types::{HighTomb_Tomb64Map, LowTomb_TombMap};
+use optimap::matrix_types::{HighTag128_TombMap, HighTomb_Tomb64Map, LowTomb_TombMap};
 use optimap::{
     Gaps, HashedMap, IPO64, InPlaceOverflow, OccupiedError, Splitsies, UnorderedFlatMap,
 };
@@ -193,6 +193,18 @@ proptest! {
     #[test]
     fn ipo_vs_hashmap(ops in proptest::collection::vec(op_strategy(), 0..500)) {
         run_differential::<InPlaceOverflow<u16, u16>>(&ops);
+    }
+
+    // Exercise the backend selected by Policy::auto, not IPO's wider tag.
+    #[test]
+    fn tomb_vs_hashmap(value in any::<u16>(), random_ops in proptest::collection::vec(op_strategy(), 0..500)) {
+        // Guarantee growth and a successful remove/reinsert even when the random keys never repeat.
+        let mut ops: Vec<_> = (0..32).map(|key| Op::Insert(key, value)).collect();
+        ops.extend([Op::Remove(0), Op::Get(0), Op::Insert(0, !value)]);
+        ops.extend((32..64).map(|key| Op::Insert(key, value)));
+        ops.push(Op::IterCollect);
+        ops.extend(random_ops);
+        run_differential::<HighTag128_TombMap<u16, u16>>(&ops);
     }
 
     #[test]
