@@ -1833,6 +1833,61 @@ mod tests {
     }
 
     #[test]
+    fn mixed_operations_across_policy_transitions() {
+        use std::collections::HashMap;
+
+        let policy = Policy::new()
+            .band(0, MapType::Splitsies)
+            .band(64, MapType::Ipo)
+            .band(1024, MapType::Tomb);
+        let mut map = OptiMap::<u64, u64>::with_policy(policy);
+        let mut expected = HashMap::new();
+        let assert_contents = |map: &OptiMap<u64, u64>, expected: &HashMap<u64, u64>| {
+            let backend = map.map_type();
+            assert_eq!(map.len(), expected.len(), "length on {backend:?}");
+            let mut actual: Vec<_> = map.iter().collect();
+            let mut expected: Vec<_> = expected.iter().collect();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected, "contents on {backend:?}");
+        };
+
+        assert_eq!(map.map_type(), MapType::Splitsies);
+        assert_eq!(map.insert(0, 0), expected.insert(0, 0));
+        let mut fresh_keys = 2..=2048;
+        for (round, before, next) in [
+            (1, MapType::Splitsies, Some(MapType::Ipo)),
+            (2, MapType::Ipo, Some(MapType::Tomb)),
+            (3, MapType::Tomb, None),
+        ] {
+            assert_eq!(map.insert(0, round), expected.insert(0, round));
+            assert_eq!(map.remove(&0), expected.remove(&0));
+            assert_eq!(map.insert(0, round * 10), expected.insert(0, round * 10));
+
+            // Leave a deleted key absent during migration as well as a reinserted key live.
+            assert_eq!(map.insert(1, round), expected.insert(1, round));
+            assert_eq!(map.remove(&1), expected.remove(&1));
+            assert_eq!(map.map_type(), before);
+            assert_contents(&map, &expected);
+
+            let Some(next) = next else { break };
+            // Follow actual backend changes rather than assuming a resize schedule.
+            for key in fresh_keys.by_ref() {
+                assert_eq!(map.insert(key, key * 7), expected.insert(key, key * 7));
+                if map.map_type() != before {
+                    break;
+                }
+            }
+            assert_eq!(
+                map.map_type(),
+                next,
+                "expected a transition from {before:?}"
+            );
+            assert_contents(&map, &expected);
+        }
+    }
+
+    #[test]
     fn policy_backend_for_lookup() {
         // Policy::backend_for is the building block — exercise the band
         // lookup directly so transition logic relies on a tested primitive.
