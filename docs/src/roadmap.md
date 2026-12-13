@@ -452,16 +452,47 @@ than either bucketed variant at 1M, so a wider-tag bucketed
 `Unchecked` would have to substantially close that gap to justify
 the complexity.
 
-#### λ tunability benchmark sweep
+#### Bucketed λ comparison
 
-`BucketedConfig::with_lambda` already exposes the single-level λ knob;
-`MultilevelBucketedConfig::with_lambda_0` / `with_lambda_1` expose
-both multi-level knobs. What's still missing is the empirical
-sweep — bench at λ ∈ {6, 8, 10, 12} × N ∈ {100K, 1M, 10M} for
-single-level (probabilistic build success drops sharply past λ = 4)
-and λ₀ ∈ {6, 8, 10, 12, 14} × N for multi-level (build always
-succeeds, but level-1 size grows with λ₀). Pins the default sweet
-spot rather than relying on Poisson math alone.
+The checked CHD `PerfectMap` crossover below does not compare bucketed
+λ choices. For `u64 → u64` maps, start with a bounded 100K/1M pilot:
+compare single-level λ = 4 (default), 4.5, 5, and 6, and multi-level
+(λ₀, λ₁) = (8, 4) (default), (10, 4), (12, 4), and (12, 5).
+The last pair isolates secondary-table packing at a fixed primary load.
+Both families can exhaust the build retry budget; even multi-level has
+to fit the overflow keys into the single-level fallback.
+
+```sh
+nix develop --command cargo build --release --example perfect_lambda
+timeout 2m target/release/examples/perfect_lambda --smoke > lambda-smoke.csv
+# On a quiet host, pick an idle physical core with an idle SMT sibling:
+timeout 3m taskset -c "$cpu" target/release/examples/perfect_lambda --measure > lambda.csv
+```
+
+Smoke attempts all 16 cells at their actual sizes and checks every hit
+and miss on successful builds. The pilot uses 12 deterministic key
+sets and foldhash seeds per size. Each trial pairs variants against
+its own family's default on the same inputs, rotating the config
+order across trials. Build time includes the constructor but not input
+preparation or map drop. For successful builds, hit and miss times
+are medians of three full passes after warmup. The CSV retains failed
+attempts and their elapsed times; exclude them from lookup and storage
+comparisons, not from the success-rate denominator. Storage adds PHF
+metadata, tags, and allocated key/value slots, not allocator overhead,
+peak construction memory, or RSS. The pilot cannot establish rare
+failure rates, cross-machine timings, or behavior for sets and other
+key/value shapes.
+
+**Smoke result (one input per size):** Both defaults built at both
+sizes. Single-level λ = 6 built at 100K but exhausted at 1M, so
+higher load is not a free storage saving. At 1M, multi-level
+(10, 4) used 30.54 bytes/key versus 34.58 for (8, 4); (12, 4) used
+33.25 bytes/key because of its larger fallback. At the same primary
+load, (12, 5) reduced that to 31.14 bytes/key on this input. These
+are shallow storage counts, not build-rate or timing estimates.
+The host did not pass the quiet check for the timed pilot. Retain
+both defaults; do not use the smoke timings to rank configs or
+choose a downstream design.
 
 ### Adjacent
 
