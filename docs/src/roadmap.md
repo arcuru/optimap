@@ -798,6 +798,50 @@ one-key-compare-guaranteed shape should win by more. Conversely,
 compare saves grow with `sizeof(K)`. Extend `benches/perfect.rs` to
 add at least one `K = String` row at the same N grid.
 
+#### DenseSlack: keep `PerfectMapSparse` as is
+
+A separate occupancy bitmap saves **8,662,496 bytes** at 1M `u64 → u64`
+entries versus the current `Option` slots. It does not buy a cheaper CHD
+search than `PerfectMapSparse`: both use exactly the same slack. Neither a
+blanket replacement nor a third public type is justified by this pilot.
+
+The checked minimal map's hit advantage above was confined to 1M and
+1.5M on the measured grid. Here are the same two sizes and their neighbors,
+with **shallow heap bytes including CHD** (hashbrown uses `allocation_size()`).
+
+| N | Minimal | Sparse | Bitmap proxy | hashbrown |
+| ---: | ---: | ---: | ---: | ---: |
+| 700,000 | 11,760,000 | 19,040,024 | 12,976,272 | 17,825,808 |
+| 1,000,000 | 16,800,000 | 27,200,000 | 18,537,504 | 35,651,600 |
+| 1,500,000 | 25,200,000 | 40,800,024 | 27,806,272 | 35,651,600 |
+| 2,000,000 | 33,600,000 | 54,400,000 | 37,075,000 | 71,303,184 |
+
+At 1.5M the bitmap brings the slack map below the host's 32 MiB per-CCD
+L3 size, unlike Sparse. That makes it a candidate for a timing experiment,
+not proof that it inherits the minimal map's crossover. At 1M the bitmap
+rejected only 90,613–90,789 of a million misses before the slot read;
+all hits still needed both arrays. For `(u64, NonZeroU64)` the `Option`
+already fits in 16 bytes, so switching would **add** 137,504 bytes at 1M.
+
+Reproduce with `nix develop --command cargo run --release --example perfect_slack`
+(default features, x86-64). Each size pairs three fixed foldhash seeds with
+the same keys across designs. At 1M, serial CHD took 210.2–212.8 million
+displacement attempts at minimal capacity versus 21.4–21.6 million at the
+actual Sparse capacity (`load_factor = 1.10`). These are counters, not
+build times. Host contention precluded a controlled timing comparison.
+The CSV separates the `4 * ceil(n/5)` displacement bytes from the slots:
+`16n` minimal, `24m` Sparse, `16m + 8 * ceil(m/64)` bitmap. `m` comes from
+Sparse itself (1,650,001 at 1.5M due to floating-point rounding). Totals
+exclude temporary buffers, inline fields and allocator overhead.
+
+The proxy uses initialized pairs, checks all hits and misses against Sparse,
+and counts live slots in slot order. No custom drop is needed. Revisit an
+internal replacement only if paired hit, miss and build timings support it,
+including niche-bearing values. A generic `MaybeUninit` implementation must
+check placement bounds and uniqueness, publish bits only after initialization,
+and visit only marked slots for lookup, iteration and drop, including cleanup
+of partial builds on unwind. Require drop-count tests and Miri before shipping.
+
 #### Memory footprint comparison
 
 **Checked `PerfectMap<u64, u64>` retained 16.80 heap bytes/key** across
