@@ -7,9 +7,33 @@
 //! empty slot via `(secondary_hash(k) + d) mod m`. Lookup is two derived
 //! hashes + one displacement-table read + one modular add.
 //!
-//! Per-key storage: `~32 / λ` bits in the displacement table (default λ=5 →
-//! ~6.4 bits/key for the table itself; including padding and the seed, the
-//! reported `bits_per_key` is closer to 8).
+//! Storage and `bits_per_key` accounting (default `λ = 5`, `r = ceil(n / λ)`
+//! buckets for `n > 0` and `r = 0` for `n = 0`):
+//!
+//! - **Diagnostic (`bits_per_key`)**: returns `0.0` when `displacements` is
+//!   empty, and `(32 * r + 64) / (r * λ)` otherwise — counting the `r` `u32`
+//!   displacements plus the inline 64-bit `seed`, divided by `n_approx = r * λ`
+//!   because [`ChdPhf`] does not store `n` after build. That simplifies to
+//!   `6.4 + 64 / (5 * r)` bits/key, approaching `6.4` bits/key as `n` grows
+//!   (it excludes struct padding, `m`, the slice fat pointer, allocator
+//!   overhead, and the enclosing map's entry slots). When `n` is not a
+//!   multiple of `5`, `n_approx` exceeds `n` by up to `4` (understating bits
+//!   per actual key — noticeably for small `n`, negligible at large `n`),
+//!   while for small `r` the fixed 64-bit seed term dominates the numerator.
+//! - **Retained heap vs. diagnostic**: [`ChdPhf`] allocates only its
+//!   `Box<[u32]>` displacement table on the heap — `4 * ceil(n / 5)` requested
+//!   bytes (`~0.8` B/key; `0` when `n = 0`). The `seed`, `m`, slice header,
+//!   and struct padding live inline, and allocator metadata/rounding is
+//!   outside requested bytes. In dense `PerfectMap<u64, u64>`, total retained
+//!   requested heap bytes are `16 * n + 4 * ceil(n / 5)`.
+//!   For `n = 0`, requested bytes and the diagnostic are both `0` (`0.00`
+//!   bits/key). For nonempty examples, requested heap is `16.80` B/key after
+//!   rounding, while `phf_bits_per_key()` reports `6.46`, `6.41`, `6.41`, and
+//!   `6.40` bits/key for `n = 1_000`, `7_168`, `7_169`, and `100_000`,
+//!   respectively (`7_168` and `7_169` share `r = 1_434`, `n_approx = 7_170`).
+//!   Because the diagnostic already counts the
+//!   displacement table (plus the inline seed), do not add it on top of
+//!   measured retained heap totals.
 //!
 //! The two derived hashes come from mixing the input u64 hash with an
 //! internal CHD seed. The seed is iterated on construction failure to give
@@ -261,6 +285,15 @@ impl PerfectHashFunction for ChdPhf {
         self.m as usize
     }
 
+    /// Diagnostic PHF bits per approximate key: returns `0.0` when empty,
+    /// otherwise `(32 * r + 64) / (r * 5) = 6.4 + 64 / (5 * r)` where
+    /// `r = ceil(n / 5)` is the displacement-table length.
+    ///
+    /// Counts the `Box<[u32]>` displacements plus the inline 64-bit `seed`,
+    /// using `n_approx = r * 5` because `n` is not stored after build.
+    /// Excludes struct padding, `m`, the slice header, allocator overhead,
+    /// and the enclosing map's entry slots; this is distinct from retained
+    /// heap bytes (`4 * r` requested bytes for `ChdPhf` alone).
     fn bits_per_key(&self) -> f64 {
         if self.displacements.is_empty() {
             return 0.0;
