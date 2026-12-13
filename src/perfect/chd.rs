@@ -27,9 +27,12 @@
 //!   outside requested bytes. In dense `PerfectMap<u64, u64>`, total retained
 //!   requested heap bytes are `16 * n + 4 * ceil(n / 5)` (`16.80` B/key at
 //!   `n ∈ {1_000, 7_168, 7_169, 100_000}`, `0` at `n = 0`), while
-//!   `phf_bits_per_key()` reports `0.00`, `6.46`, `6.41`, `6.41`, and `6.40`
-//!   bits/key respectively (`7_168` and `7_169` share `r = 1_434`,
-//!   `n_approx = 7_170`). Because the diagnostic already counts the
+//!   For `n = 0`, requested bytes and the diagnostic are both `0` (`0.00`
+//!   bits/key). For nonempty examples, requested heap is `16.80` B/key after
+//!   rounding, while `phf_bits_per_key()` reports `6.46`, `6.41`, `6.41`, and
+//!   `6.40` bits/key for `n = 1_000`, `7_168`, `7_169`, and `100_000`,
+//!   respectively (`7_168` and `7_169` share `r = 1_434`, `n_approx = 7_170`).
+//!   Because the diagnostic already counts the
 //!   displacement table (plus the inline seed), do not add it on top of
 //!   measured retained heap totals.
 //!
