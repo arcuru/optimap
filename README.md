@@ -132,7 +132,19 @@ The project uses two tiers of benchmark tables:
 
 **Throughput benchmarks** (`cargo bench --bench throughput`) — fixed-size (13K and 107K entries, 70% load) single-operation latency using Criterion. Runs all named designs plus matrix variants (~20 rows), giving precise microbenchmarks at two sizes.
 
-Performance claims in this README reference sweep data at representative N values, not a single cherry-picked size.
+### Lookup latency as the map grows
+
+These sweeps compare `OptiMap::new()` (Auto), its raw `Tomb` backend and `hashbrown` 0.15.5 on `u64` keys and values. Each map grows from empty, so load varies with N. Hits query inserted keys in insertion order. Misses use a separate random key stream.
+
+Lower is faster. Both axes are logarithmic. Lines show the median of three passes in one session; shading spans the fastest to slowest pass at each size. Each pass reports the median of five trials.
+
+![Lookup hits in ns/op for OptiMap-Auto, hashbrown and Tomb from 100 to 994,915 entries. Hit times rise at the largest sizes.](docs/lookup/hit.png)
+
+![Lookup misses in ns/op for the same three maps. All three curves show repeated peaks and drops as N grows.](docs/lookup/miss.png)
+
+At 994,915 entries, Auto hits ranged from 8.68 to 19.28 ns/op across passes. Treat these curves as a snapshot of this machine, not a fixed cost for wrapper dispatch.
+
+Measured 2026-12-13 UTC on an AMD Ryzen 9 7900 at `8e900ff4`, using the optimized Cargo bench profile, default features, `rustc 1.96.0-nightly (a25435bcf)` and `-C target-cpu=native`. [Measurements (CSV)](docs/lookup/lookup.csv) · [Reproduction steps](docs/lookup/README.md)
 
 ## Key architectural properties
 
