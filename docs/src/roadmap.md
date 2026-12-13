@@ -769,16 +769,51 @@ add at least one `K = String` row at the same N grid.
 
 #### Memory footprint comparison
 
-**Difficulty**: Low \
-**Expected impact**: pins the bits/key cost alongside the
-time/throughput numbers — the whole motivation for PHF in the first
-place was compact storage.
+**Checked `PerfectMap<u64, u64>` retained 16.80 heap bytes/key** across
+these sizes. The mutable maps ranged from 19.43 to 38.85 B/key. The
+7,168 and 7,169 rows show why the choice of N matters: one more entry
+crosses the 7/8 load limit for 8,192 slots, doubling both mutable tables.
+These are fresh builds, not measurements of growth or churn.
 
-Measure live bytes (slot array + PHF data) per entry for each variant
-+ each baseline at the same N grid. Snapshot via the allocator-stress
-harness (`tests/alloc_stress.rs`) reused as a bench, or count
-explicitly via `phf_bits_per_key` + slot-array `size_of`. Currently
-we benchmark time but never report space, which is half the story.
+Each map cell gives **retained bytes (B/key)**. Dense `PerfectMap` has
+N slots. The last two columns report `capacity()` as exposed by each
+map: physical slots for `HighTag128_TombMap` (Tomb), usable entries
+before growth for hashbrown. The capacity numbers are not interchangeable.
+
+| N | PerfectMap | Tomb | hashbrown | Tomb capacity | hashbrown capacity |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 (—) | 0 (—) | 0 (—) | 0 | 0 |
+| 1,000 | 16,800 (16.80) | 34,816 (34.82) | 34,832 (34.83) | 2,048 | 1,792 |
+| 7,168 | 120,424 (16.80) | 139,264 (19.43) | 139,280 (19.43) | 8,192 | 7,168 |
+| 7,169 | 120,440 (16.80) | 278,528 (38.85) | 278,544 (38.85) | 16,384 | 14,336 |
+| 100,000 | 1,680,000 (16.80) | 2,228,224 (22.28) | 2,228,240 (22.28) | 131,072 | 114,688 |
+
+The dense totals match `16*N` bytes of keys and values plus
+`4*ceil(N/5)` bytes of CHD displacements. The separate `phf_bits_per_key()`
+diagnostic (6.40–6.46 **bits**/key here for nonempty maps) counts the
+inline seed and uses an approximate key count. It excludes the entries;
+do not add it to the measured total.
+
+Reproduce in the Nix devshell (default features, x86-64 Linux,
+hashbrown 0.15.5). Three separate processes produced identical rows:
+
+```sh
+for i in 1 2 3; do
+    OPTIMAP_RETAINED=1 cargo test --test alloc_stress -- --nocapture --test-threads=1 || exit 1
+done
+```
+
+`tests/alloc_stress.rs` builds one map at a time from the same prebuilt
+pairs, using `from_iter_perfect` or `with_capacity(N)` followed by inserts.
+It subtracts live requested bytes before construction from those still
+live after construction, checks lookups, then verifies that both bytes
+and allocation count return to baseline on drop. The empty control retains
+nothing. The process-wide counters require isolation; the probe skips
+`parallel-build` because Rayon can retain unrelated allocations.
+
+This excludes the input vector, inline map headers, allocator overhead
+and rounding. It measures neither construction peak nor RSS. Other
+perfect-hash variants and key/value types remain open.
 
 ### Speculative (no clear scope yet)
 
