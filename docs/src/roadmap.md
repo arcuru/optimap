@@ -622,26 +622,31 @@ profiling shows which stage is actually bottlenecked.
 #### Reduce key-compare cost in `PerfectMap`
 
 **Difficulty**: Medium \
-**Expected impact**: close some of the 1.4× → 2.45× gap between
-`PerfectMap` and `PerfectMapUnchecked` at large N.
+**Expected impact**: unmeasured; separate hit and miss effects.
 
-Bench-2026-06-04 at N=1M lookup_hit: `PerfectMapUnchecked` 204 M/s,
-`PerfectMap` 115 M/s. The 89 M/s delta is the stored-key compare
-cost — ~45 % of unchecked's throughput. Approaches worth trying:
+The June 4, 2026 quick run reported 204 M/s for `PerfectMapUnchecked`
+versus 115 M/s for checked `PerfectMap` on `u64` hits at N=1M (see
+[Benchmarks](#benchmarks)). That is an end-to-end comparison, not a
+measurement of equality cost. The current checked map stores dense
+`(K, V)` pairs and compares the candidate key; the unchecked map stores
+only `V` and assumes membership. Slot size and cache footprint differ
+along with the equality check.
 
-1. **Inline tag byte.** Store the top byte of the hash inline with
-   the slot. Compare it first (one byte, one branch). Skip the full
-   key compare ~99 % of the time. Costs 1 byte/slot; doesn't make
-   miss-safety probabilistic because the full compare still runs on
-   tag match.
-2. **Prefetch the key as part of `phf.index`.** The slot is computed
-   from the hash; we can issue a prefetch for `slots[slot]` before
-   the displacement-table read returns.
-3. **SIMD key compare for fixed-size `K`.** For `K: Copy + size_of ≤
-   16`, `vpcmpeqq` is one cycle. Probably a small win.
-
-Approach 1 is the most promising; it's essentially a tag-byte gate
-before the key compare, same idea hashbrown uses on the probe path.
+1. **Inline tag byte (miss hypothesis).** Compare a stored hash tag
+   before key equality. A true hit always matches a consistent tag and
+   still needs equality for exact lookup: a tag match alone does not prove
+   membership. Only misses with a different tag skip equality; the
+   rejection rate depends on the tag distribution among misses and their
+   selected slots. Measure whether those savings outweigh the extra tag
+   check on every nonempty lookup and any footprint increase.
+2. **Prefetch across independent lookups (latency hypothesis).** The CHD
+   slot address depends on the displacement-table read, so it is not
+   available before that read completes. Test whether overlapping
+   independent lookups hides that latency.
+3. **Faster equality for fixed-size keys (hit and miss hypothesis).**
+   Test specialized comparisons where they preserve the key's equality
+   semantics. Compare against compiler-generated equality with the same
+   slot layout to isolate the comparison cost.
 
 ### Benchmarks
 
@@ -787,16 +792,22 @@ envelope `[min(ctrl_lo / pm_hi), max(ctrl_hi / pm_lo)]`:
 #### Larger key types
 
 **Difficulty**: Low \
-**Expected impact**: data on where `PerfectMap`'s key-compare cost
-becomes dominant.
+**Expected impact**: measure how key type affects lookup, rather than
+extrapolating from the `u64` results.
 
-u64-only is a best case for hashbrown's probe loop (cheap to compare,
-fits in a register). With `K = String` / `[u8; 32]` / a moderate
-struct, every probe-step compare gets expensive — and `PerfectMap`'s
-one-key-compare-guaranteed shape should win by more. Conversely,
-`PerfectMapUnchecked` becomes more compelling because the zero-key-
-compare saves grow with `sizeof(K)`. Extend `benches/perfect.rs` to
-add at least one `K = String` row at the same N grid.
+For a nonempty checked `PerfectMap`, each lookup compares one candidate
+key. Hashbrown and Tomb use tags to screen candidates before equality;
+not every probe step compares keys. With `String`, `[u8; 32]`, or a
+struct, hashing, equality, and memory access costs can all change. For
+example, unequal strings may differ in length or near the start, so
+comparison cost does not simply scale with `size_of::<K>()`.
+`PerfectMapUnchecked` still hashes the query but avoids both the stored
+key and equality; a hit advantage would not isolate either effect.
+
+`benches/perfect.rs` currently uses `u64` keys. Add matched `String`
+cases at shared sizes, with hits and misses measured separately and key
+lengths and miss distributions recorded. Compare unchecked on hits only,
+where its membership precondition holds.
 
 #### DenseSlack: keep `PerfectMapSparse` as is
 
