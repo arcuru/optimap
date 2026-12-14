@@ -703,6 +703,66 @@ mod tests {
     }
 
     #[test]
+    fn sparse_borrowed_string_keys_round_trip() {
+        let entries = ["alpha", "alphabet", "café", "caféine"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| (key.to_owned(), i))
+            .collect::<Vec<_>>();
+        let expected: std::collections::HashMap<_, _> = entries.iter().cloned().collect();
+        let misses = ["alph", "alphabets", "cafe", "cafés"];
+
+        for (load_factor, capacity) in [(1.0, 4), (1.5, 6)] {
+            let config = PerfectMapConfig::default().with_load_factor(load_factor);
+            let m = PerfectMapSparse::<String, usize>::from_entries_with(
+                entries.clone(),
+                DefaultHashBuilder::default(),
+                &config,
+            )
+            .unwrap();
+            assert_eq!(m.capacity(), capacity);
+            assert_eq!(m.len(), expected.len());
+
+            if load_factor == 1.0 {
+                // Every miss probes an occupied slot in the minimal table.
+                for key in misses {
+                    let slot = m.phf.index(m.hasher().hash_one(key));
+                    assert!(m.slots[slot].is_some(), "key={key:?}");
+                }
+            }
+
+            for key in entries.iter().map(|(key, _)| key.as_str()).chain(misses) {
+                assert_eq!(
+                    m.get(key),
+                    expected.get(key),
+                    "key={key:?}, load={load_factor}"
+                );
+                assert_eq!(
+                    m.contains_key(key),
+                    expected.contains_key(key),
+                    "key={key:?}, load={load_factor}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_borrowed_string_keys_empty() {
+        let m = PerfectMapSparse::<String, usize>::from_iter_perfect(std::iter::empty()).unwrap();
+        let expected = std::collections::HashMap::<String, usize>::new();
+        assert!(m.is_empty());
+        assert_eq!(m.capacity(), 0);
+        for key in ["", "café"] {
+            assert_eq!(m.get(key), expected.get(key), "key={key:?}");
+            assert_eq!(
+                m.contains_key(key),
+                expected.contains_key(key),
+                "key={key:?}"
+            );
+        }
+    }
+
+    #[test]
     fn sparse_default_load_factor_is_non_minimal() {
         let n = 1000u64;
         let entries = entries_u64(n);
