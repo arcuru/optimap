@@ -826,17 +826,43 @@ already fits in 16 bytes, so switching would **add** 137,504 bytes at 1M.
 Reproduce with `nix develop --command cargo run --release --example perfect_slack`
 (default features, x86-64). Each size pairs three fixed foldhash seeds with
 the same keys across designs. At 1M, serial CHD took 210.2–212.8 million
-displacement attempts at minimal capacity versus 21.4–21.6 million at the
+displacement attempts at minimal capacity versus 21.4–21.5 million at the
 actual Sparse capacity (`load_factor = 1.10`). These are counters, not
-build times. Host contention precluded a controlled timing comparison.
+build times.
 The CSV separates the `4 * ceil(n/5)` displacement bytes from the slots:
 `16n` minimal, `24m` Sparse, `16m + 8 * ceil(m/64)` bitmap. `m` comes from
 Sparse itself (1,650,001 at 1.5M due to floating-point rounding). Totals
 exclude temporary buffers, inline fields and allocator overhead.
 
 The proxy uses initialized pairs, checks all hits and misses against Sparse,
-and counts live slots in slot order. No custom drop is needed. Revisit an
-internal replacement only if paired hit, miss and build timings support it,
+and counts live slots in slot order. No custom drop is needed.
+
+For timing, build with `nix develop --command cargo build --release --example perfect_slack`
+and leave the default features enabled.
+Run `target/release/examples/perfect_slack --smoke` first; it checks every
+hit value and every miss for both value types and the checked minimal
+control without reporting times. Run `--measure` pinned to a qualified
+quiet core (including its SMT sibling) for three paired passes. Each pass
+uses the same keys, query order and three seeds for the three designs at
+each size; the design order rotates across seeds. Each lookup cell reports
+the median of three full batches after an untimed exact check. Divide by
+`n` for ns/query. The minimal control reports hits only. Compare ratios
+within the same size, value type, seed and pass; retain the range as a
+description of spread, not a population confidence interval.
+
+Build time includes collecting the entries, hashing, CHD search, and
+allocating and populating the final arrays, but not generating query
+keys or dropping the map. The `bitmap_initialized` proxy pays for writing
+a valid pair to every slot before placement. A `MaybeUninit` design need
+not do that, and may also compile different lookup bounds checks; these
+timings cannot establish its exact cost.
+
+The smoke run covered all 72 cases and reproduced the original counter CSV
+in a separate default-mode run. The host passed quiet qualification, but the
+local timing wrapper failed to launch the benchmark. There are no timed
+samples and no measured bitmap crossover. Keep `PerfectMapSparse` unchanged.
+
+Revisit an internal replacement only if paired hit, miss and build timings support it,
 including niche-bearing values. A generic `MaybeUninit` implementation must
 check placement bounds and uniqueness, publish bits only after initialization,
 and visit only marked slots for lookup, iteration and drop, including cleanup
