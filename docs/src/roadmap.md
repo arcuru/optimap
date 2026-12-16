@@ -724,10 +724,12 @@ Observations from this exploratory run:
    `PerfectMapUnchecked` runs ~2.45× hashbrown and `PerfectMap` (with
    stored-key compare) runs ~1.4×. The quick run did not report checked
    `PerfectMap` hits at 100K, so it does not establish a crossover bracket.
-2. **Miss-lookup is hashbrown's win.** 10K: 3× faster; 1M: ~2× faster.
-   Confirms the design rationale for the deferred filter module — the
-   composition `if filter.contains(k) { unchecked.get_unchecked(k) }
-   else { None }` is what closes the negative-path gap.
+2. **hashbrown led on misses at 10K and 1M in this run.** Those results
+   motivate testing whether [Binary Fuse8](#srcfilter--binary-fuse8-implemented-xor8-deferred)
+   in front of `PerfectMapUnchecked` can narrow the gap by skipping the
+   map lookup on filter negatives. This run did not measure that
+   composition. It is approximate: a filter false positive can return
+   an arbitrary stored value for an absent key.
 3. **Build cost is real.** 750 ms to build a 1M-key `PerfectMap` vs
    ~25 ms for hashbrown — a 30× gap. Validates "parallel multi-seed
    CHD build" as the highest-value perf item in the queue.
