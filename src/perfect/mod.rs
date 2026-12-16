@@ -49,7 +49,7 @@ pub use bucketed::{
     MultilevelPlacements, PerfectMapBucketed, PerfectMapMultilevelBucketed, PerfectSetBucketed,
     PerfectSetMultilevelBucketed,
 };
-pub use chd::{ChdBuildProfile, ChdPhf, PilotPhf};
+pub use chd::{ChdBuildProfile, ChdConfig, ChdPhf, PilotPhf};
 pub use phf::{BuildError, PerfectHashFunction};
 pub use set::PerfectSet;
 
@@ -94,6 +94,28 @@ where
     }
 }
 
+impl<K, V, S> PerfectMap<K, V, ChdPhf, S>
+where
+    K: Hash + Eq,
+    S: BuildHasher,
+{
+    /// Build a dense map with CHD and an explicit average bucket size.
+    /// Like [`Self::from_entries`], this requires distinct key hashes and
+    /// can return [`BuildError::Exhausted`] if the minimal build fails.
+    pub fn from_entries_with_chd_config<I>(
+        entries: I,
+        hash_builder: S,
+        config: ChdConfig,
+    ) -> Result<Self, BuildError>
+    where
+        I: IntoIterator<Item = (K, V)>,
+    {
+        Self::from_entries_using(entries, hash_builder, |hashes, n| {
+            ChdPhf::build_with_config(hashes, n, config)
+        })
+    }
+}
+
 impl<K, V, P, S> PerfectMap<K, V, P, S>
 where
     K: Hash + Eq,
@@ -107,6 +129,17 @@ where
     where
         I: IntoIterator<Item = (K, V)>,
     {
+        Self::from_entries_using(entries, hash_builder, P::build)
+    }
+
+    fn from_entries_using<I>(
+        entries: I,
+        hash_builder: S,
+        build: impl FnOnce(&[u64], usize) -> Result<P, BuildError>,
+    ) -> Result<Self, BuildError>
+    where
+        I: IntoIterator<Item = (K, V)>,
+    {
         let entries: Vec<(K, V)> = entries.into_iter().collect();
         let n = entries.len();
 
@@ -114,7 +147,7 @@ where
             .iter()
             .map(|(k, _)| hash_builder.hash_one(k))
             .collect();
-        let phf = P::build(&hashes, n)?;
+        let phf = build(&hashes, n)?;
 
         // Place each entry at its PHF slot. Every slot ends up exactly once
         // because m = n and the PHF is perfect over the input hashes —

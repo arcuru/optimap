@@ -295,10 +295,11 @@ pub use optimap::VacantEntry;
 
 pub use filter::BinaryFuse8;
 pub use perfect::{
-    BucketedConfig, BucketedPhf, BuildError, ChdBuildProfile, ChdPhf, MultilevelBucketedConfig,
-    MultilevelBucketedPhf, MultilevelPlacements, PerfectHashFunction, PerfectMap,
-    PerfectMapBucketed, PerfectMapConfig, PerfectMapMultilevelBucketed, PerfectMapSparse,
-    PerfectMapUnchecked, PerfectSet, PerfectSetBucketed, PerfectSetMultilevelBucketed, PilotPhf,
+    BucketedConfig, BucketedPhf, BuildError, ChdBuildProfile, ChdConfig, ChdPhf,
+    MultilevelBucketedConfig, MultilevelBucketedPhf, MultilevelPlacements, PerfectHashFunction,
+    PerfectMap, PerfectMapBucketed, PerfectMapConfig, PerfectMapMultilevelBucketed,
+    PerfectMapSparse, PerfectMapUnchecked, PerfectSet, PerfectSetBucketed,
+    PerfectSetMultilevelBucketed, PilotPhf,
 };
 
 // ── Set types ───────────────────────────────────────────────────────────────
