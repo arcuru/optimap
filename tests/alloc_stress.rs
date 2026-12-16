@@ -10,14 +10,14 @@
 //! - dropping a map releases every byte it allocated (no leaks),
 //! - oversized capacity hints still result in symmetric alloc/free pairs.
 //!
-//! Everything runs from a single `#[test]` so the harness has no parallel
-//! threads making the live-alloc counter drift while a scenario is in flight.
-//! Each scenario is encoded as its own helper function; on failure the panic
-//! message names the scenario.
+//! The scenarios allocate and free on the test thread. Live snapshots count
+//! only that thread because libtest's coordinator can allocate concurrently,
+//! even with a single `#[test]`. Alignment checks still apply process-wide.
 
 #![cfg(not(miri))] // miri has its own UB / leak tracker — this would just slow it down.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use optimap::{Gaps, IPO64, InPlaceOverflow, Splitsies, UnorderedFlatMap};
@@ -29,11 +29,12 @@ static TRACING: TracingAllocator = TracingAllocator;
 
 struct TracingAllocator;
 
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static DEALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
-static DEALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
 static MAX_ALIGN_SEEN: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    // The allocator must be able to access this without allocating.
+    static LIVE: Cell<AllocSnapshot> = const { Cell::new(AllocSnapshot { count: 0, bytes: 0 }) };
+}
 
 unsafe impl GlobalAlloc for TracingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -51,9 +52,13 @@ unsafe impl GlobalAlloc for TracingAllocator {
                 layout.align(),
                 p as usize
             );
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
             MAX_ALIGN_SEEN.fetch_max(layout.align(), Ordering::Relaxed);
+            let _ = LIVE.try_with(|live| {
+                let mut current = live.get();
+                current.count = current.count.wrapping_add(1);
+                current.bytes = current.bytes.wrapping_add(layout.size());
+                live.set(current);
+            });
         }
         p
     }
@@ -69,8 +74,12 @@ unsafe impl GlobalAlloc for TracingAllocator {
             ptr as usize
         );
         unsafe { System.dealloc(ptr, layout) };
-        DEALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        DEALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        let _ = LIVE.try_with(|live| {
+            let mut current = live.get();
+            current.count = current.count.wrapping_sub(1);
+            current.bytes = current.bytes.wrapping_sub(layout.size());
+            live.set(current);
+        });
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -105,14 +114,7 @@ struct AllocSnapshot {
 
 impl AllocSnapshot {
     fn now() -> Self {
-        Self {
-            count: ALLOC_COUNT
-                .load(Ordering::Relaxed)
-                .wrapping_sub(DEALLOC_COUNT.load(Ordering::Relaxed)),
-            bytes: ALLOC_BYTES
-                .load(Ordering::Relaxed)
-                .wrapping_sub(DEALLOC_BYTES.load(Ordering::Relaxed)),
-        }
+        LIVE.with(Cell::get)
     }
 }
 
