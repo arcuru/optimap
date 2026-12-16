@@ -78,7 +78,7 @@ impl ChdConfig {
 
 /// How many independent (seed) hash families to try before giving up.
 /// Construction failure within MAX_SEED_RETRIES is extremely rare for
-/// reasonable input distributions; bumping it is cheap so set generously.
+/// reasonable input distributions.
 const MAX_SEED_RETRIES: u32 = 32;
 
 /// Per-bucket displacement search ceiling. CHD's expected per-bucket cost
@@ -129,17 +129,12 @@ fn pilot_slot(hash: u64, mask: u64, m: u64) -> usize {
 ///
 /// Returned alongside the PHF from [`ChdPhf::build_with_profile`]. All
 /// `Duration` fields under the seed loop (`bucket_assign`, `counting_sort`,
-/// `order_sort`, `displacement_search`) are summed across every retry that
-/// ran, so the parts add up to roughly `total − duplicate_check`. The
-/// `displacement_attempts` counter is incremented once per inner-loop `d`
-/// trial, again summed across retries. With `parallel-build`, the phase
-/// timings and search counters describe only the winning seed, and
-/// `seed_retries` is its one-based position in the seed sequence.
-///
-/// Overhead on the construction path is ~10 `Instant::now` calls per build
-/// plus one `u64 += 1` per displacement attempt — sub-microsecond against
-/// any non-trivial build, so this is always-on; the trait
-/// [`PerfectHashFunction::build`] simply discards the profile.
+/// `order_sort`, `displacement_search`) sum elapsed times across all seed
+/// attempts, including speculative attempts in the winning parallel batch.
+/// These phases may overlap with `parallel-build`, so their sum can exceed
+/// `total`, which measures wall-clock time. Counters and maxima likewise
+/// account for all attempts, not just the one whose displacements are used.
+/// Profiling is always-on; [`PerfectHashFunction::build`] discards it.
 #[derive(Debug, Default, Clone)]
 pub struct ChdBuildProfile {
     /// Wall-clock time from entry to return of `build_with_profile`.
@@ -159,9 +154,8 @@ pub struct ChdBuildProfile {
     /// that tries `d = 0, 1, 2, …` until every key in a bucket lands on a
     /// distinct empty slot.
     pub displacement_search: Duration,
-    /// Number of independent seed families that actually ran (1 on the
-    /// usual happy path; up to `MAX_SEED_RETRIES` when CHD has to back off
-    /// after a stuck bucket).
+    /// Number of independent seed families that ran, including the initial
+    /// attempt and any speculative attempts (at most `MAX_SEED_RETRIES`).
     pub seed_retries: u32,
     /// Number of buckets `r = ceil(n / λ)` the algorithm partitioned the
     /// key set into.
@@ -196,6 +190,11 @@ impl ChdPhf {
     /// Build the PHF and return a per-phase timing + counter breakdown
     /// alongside it. The trait-level [`PerfectHashFunction::build`] is a
     /// thin wrapper that calls this and drops the profile.
+    ///
+    /// With `parallel-build`, seeds run in ascending batches sized to the
+    /// active Rayon pool (capped by the remaining seed budget). Each batch
+    /// runs to completion; the lowest successful seed wins, just as in the
+    /// sequential build.
     pub fn build_with_profile(
         hashes: &[u64],
         m: usize,
@@ -259,89 +258,80 @@ impl ChdPhf {
 
         let r = n.div_ceil(config.lambda as usize);
 
+        profile.duplicate_check = dup_elapsed;
+        profile.bucket_count = r;
+
         #[cfg(feature = "parallel-build")]
-        {
+        let batch_width = rayon::current_num_threads().min(MAX_SEED_RETRIES as usize);
+        #[cfg(feature = "parallel-build")]
+        if batch_width > 1 {
             use rayon::prelude::*;
-            use std::sync::atomic::{AtomicBool, Ordering};
 
-            let cancelled = AtomicBool::new(false);
-            let duplicate = AtomicBool::new(false);
+            for start in (0..MAX_SEED_RETRIES).step_by(batch_width) {
+                let end = (start + batch_width as u32).min(MAX_SEED_RETRIES);
+                // Indexed collection waits for the whole batch and preserves seed order.
+                let attempts: Vec<_> = (start..end)
+                    .into_par_iter()
+                    .map(|seed_try| {
+                        let seed = SEED_BASE.wrapping_add(seed_try as u64);
+                        let mut local = ChdBuildProfile::default();
+                        let result = try_build_seed::<PILOT>(hashes, m, r, seed, &mut local);
+                        (seed, result, local)
+                    })
+                    .collect();
 
-            let result: Option<(ChdPhf, ChdBuildProfile)> = (0..MAX_SEED_RETRIES)
-                .into_par_iter()
-                .find_map_any(|seed_try| {
-                    if cancelled.load(Ordering::Relaxed) {
-                        return None;
-                    }
-                    let seed = SEED_BASE.wrapping_add(seed_try as u64);
-                    let mut local_profile = ChdBuildProfile {
-                        duplicate_check: dup_elapsed,
-                        bucket_count: r,
-                        ..Default::default()
-                    };
+                let mut winner = None;
+                for (seed, result, local) in attempts {
+                    profile.seed_retries += 1;
+                    profile.bucket_assign += local.bucket_assign;
+                    profile.counting_sort += local.counting_sort;
+                    profile.order_sort += local.order_sort;
+                    profile.displacement_search += local.displacement_search;
+                    profile.displacement_attempts += local.displacement_attempts;
+                    profile.max_bucket_size = profile.max_bucket_size.max(local.max_bucket_size);
+                    profile.max_displacement_used = profile
+                        .max_displacement_used
+                        .max(local.max_displacement_used);
 
-                    match try_build_seed::<PILOT>(
-                        hashes,
-                        m,
-                        r,
-                        seed,
-                        &mut local_profile,
-                        Some(&cancelled),
-                    ) {
-                        Ok(disp) => {
-                            cancelled.store(true, Ordering::Release);
-                            local_profile.seed_retries = seed_try + 1;
-                            local_profile.total = t_total.elapsed();
-                            Some((
-                                ChdPhf {
-                                    seed,
-                                    displacements: disp.into_boxed_slice(),
-                                    m: m as u32,
-                                    lambda: config.lambda,
-                                },
-                                local_profile,
-                            ))
-                        }
-                        Err(BuildError::DuplicateHash) => {
-                            duplicate.store(true, Ordering::Release);
-                            cancelled.store(true, Ordering::Release);
-                            None
-                        }
-                        Err(BuildError::Exhausted) => None,
-                    }
-                });
-
-            if duplicate.load(Ordering::Acquire) {
-                return Err(BuildError::DuplicateHash);
-            }
-            if let Some((phf, prof)) = result {
-                return Ok((phf, prof));
-            }
-        }
-
-        #[cfg(not(feature = "parallel-build"))]
-        {
-            profile.duplicate_check = dup_elapsed;
-            profile.bucket_count = r;
-            for seed_try in 0..MAX_SEED_RETRIES {
-                profile.seed_retries = seed_try + 1;
-                let seed = SEED_BASE.wrapping_add(seed_try as u64);
-                match try_build_seed::<PILOT>(hashes, m, r, seed, &mut profile, None) {
-                    Ok(disp) => {
-                        profile.total = t_total.elapsed();
-                        return Ok((
-                            ChdPhf {
+                    match result {
+                        Ok(disp) if winner.is_none() => {
+                            winner = Some(ChdPhf {
                                 seed,
                                 displacements: disp.into_boxed_slice(),
                                 m: m as u32,
                                 lambda: config.lambda,
-                            },
-                            profile,
-                        ));
+                            });
+                        }
+                        Err(BuildError::DuplicateHash) => return Err(BuildError::DuplicateHash),
+                        Ok(_) | Err(BuildError::Exhausted) => {}
                     }
-                    Err(BuildError::DuplicateHash) => return Err(BuildError::DuplicateHash),
-                    Err(BuildError::Exhausted) => continue,
                 }
+                if let Some(phf) = winner {
+                    profile.total = t_total.elapsed();
+                    return Ok((phf, profile));
+                }
+            }
+            return Err(BuildError::Exhausted);
+        }
+
+        for seed_try in 0..MAX_SEED_RETRIES {
+            profile.seed_retries = seed_try + 1;
+            let seed = SEED_BASE.wrapping_add(seed_try as u64);
+            match try_build_seed::<PILOT>(hashes, m, r, seed, &mut profile) {
+                Ok(disp) => {
+                    profile.total = t_total.elapsed();
+                    return Ok((
+                        ChdPhf {
+                            seed,
+                            displacements: disp.into_boxed_slice(),
+                            m: m as u32,
+                            lambda: config.lambda,
+                        },
+                        profile,
+                    ));
+                }
+                Err(BuildError::DuplicateHash) => return Err(BuildError::DuplicateHash),
+                Err(BuildError::Exhausted) => continue,
             }
         }
         Err(BuildError::Exhausted)
@@ -449,7 +439,6 @@ fn try_build_seed<const PILOT: bool>(
     r: usize,
     seed: u64,
     profile: &mut ChdBuildProfile,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<u32>, BuildError> {
     let n = hashes.len();
     let r_u64 = r as u64;
@@ -527,16 +516,6 @@ fn try_build_seed<const PILOT: bool>(
         let mut d: u32 = 0;
         loop {
             if d > MAX_DISPLACEMENT {
-                profile.displacement_search += t_disp.elapsed();
-                return Err(BuildError::Exhausted);
-            }
-            // Cooperative cancellation: check whether another seed attempt
-            // already succeeded. Sampled every 64 `d` ticks to keep the
-            // check overhead negligible (one relaxed atomic load ≈ 0).
-            if d & 63 == 0
-                && let Some(cancelled) = cancelled
-                && cancelled.load(std::sync::atomic::Ordering::Relaxed)
-            {
                 profile.displacement_search += t_disp.elapsed();
                 return Err(BuildError::Exhausted);
             }
@@ -643,9 +622,13 @@ mod tests {
         assert_eq!(phf.capacity(), n);
         assert_eq!(profile.bucket_count, n.div_ceil(DEFAULT_LAMBDA as usize));
         assert!(profile.displacement_attempts > u64::from(profile.max_displacement_used));
-        // The serial build picks a deterministic seed and exercises the uncached path.
-        #[cfg(not(feature = "parallel-build"))]
-        assert!(profile.max_displacement_used as usize >= PILOT_MASK_COUNT);
+        // The winning seed exercises the uncached path, not just a speculative seed.
+        assert!(
+            phf.0
+                .displacements
+                .iter()
+                .any(|&d| d as usize >= PILOT_MASK_COUNT)
+        );
         let mut seen = vec![false; n];
         for h in hashes {
             let slot = phf.index(h);
@@ -731,12 +714,100 @@ mod tests {
         assert!(profile.counting_sort > Duration::ZERO);
         assert!(profile.order_sort > Duration::ZERO);
         assert!(profile.displacement_search > Duration::ZERO);
-        // total covers everything else; should dominate each component.
-        assert!(profile.total >= profile.displacement_search);
+        // A single attempt's search fits within total, but concurrent
+        // searches are summed, so only bound their average here.
+        assert!(profile.total >= profile.displacement_search / profile.seed_retries);
         // At least r attempts (one per non-empty bucket); usually many more.
         assert!(profile.displacement_attempts >= profile.bucket_count as u64);
         // Largest bucket can't exceed n.
         assert!(profile.max_bucket_size > 0 && profile.max_bucket_size as usize <= n);
+    }
+
+    #[cfg(feature = "parallel-build")]
+    fn build_in_pool<T: Send>(threads: usize, build: impl FnOnce() -> T + Send) -> T {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(build)
+    }
+
+    #[cfg(feature = "parallel-build")]
+    #[test]
+    fn parallel_build_matches_one_thread() {
+        let hashes = make_hashes(1_024);
+        let m = hashes.len();
+        fn check(build: impl Fn() -> (ChdPhf, ChdBuildProfile) + Sync, lambda: u32) {
+            let (serial, profile) = build_in_pool(1, &build);
+            assert_eq!(serial.seed, SEED_BASE);
+            assert_eq!(serial.lambda, lambda);
+            assert_eq!(profile.seed_retries, 1);
+
+            for threads in [2, 3, 4] {
+                let (parallel, profile) = build_in_pool(threads, &build);
+                assert_eq!(profile.seed_retries, threads as u32);
+                assert_eq!(parallel.seed, serial.seed, "{threads} threads");
+                assert_eq!(parallel.displacements, serial.displacements);
+                assert_eq!(parallel.capacity(), serial.capacity());
+                assert_eq!(parallel.lambda, lambda);
+            }
+        }
+
+        check(
+            || ChdPhf::build_with_profile(&hashes, m).unwrap(),
+            DEFAULT_LAMBDA,
+        );
+        let config = ChdConfig::default().with_lambda(3);
+        check(
+            || ChdPhf::build_with_config_and_profile(&hashes, m + 128, config).unwrap(),
+            3,
+        );
+        check(
+            || {
+                let (phf, profile) = PilotPhf::build_with_profile(&hashes, m).unwrap();
+                (phf.0, profile)
+            },
+            DEFAULT_LAMBDA,
+        );
+    }
+
+    #[cfg(feature = "parallel-build")]
+    #[test]
+    fn parallel_profile_counts_all_attempts_in_winning_batch() {
+        let hashes = make_hashes(256);
+        let m = hashes.len();
+        let r = m.div_ceil(DEFAULT_LAMBDA as usize);
+        let threads = 4;
+        let attempts: Vec<_> = (0..threads)
+            .map(|i| {
+                let mut attempt = ChdBuildProfile::default();
+                try_build_seed::<false>(&hashes, m, r, SEED_BASE + i as u64, &mut attempt).unwrap();
+                attempt
+            })
+            .collect();
+        let (_, profile) =
+            build_in_pool(threads, || ChdPhf::build_with_profile(&hashes, m).unwrap());
+        assert_eq!(profile.seed_retries, threads as u32);
+        assert_eq!(profile.bucket_count, r);
+        assert_eq!(
+            profile.displacement_attempts,
+            attempts
+                .iter()
+                .map(|p| p.displacement_attempts)
+                .sum::<u64>()
+        );
+        assert_eq!(
+            profile.max_bucket_size,
+            attempts.iter().map(|p| p.max_bucket_size).max().unwrap()
+        );
+        assert_eq!(
+            profile.max_displacement_used,
+            attempts
+                .iter()
+                .map(|p| p.max_displacement_used)
+                .max()
+                .unwrap()
+        );
     }
 
     #[test]

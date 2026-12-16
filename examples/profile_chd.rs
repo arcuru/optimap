@@ -114,12 +114,13 @@ fn main() {
             .expect("build at the default λ=5 should succeed");
         debug_assert!(phf.bits_per_key().is_finite());
 
-        // Sum of the per-retry phase Durations. `total` covers everything
-        // (duplicate check + this sum + leftover scheduling), so the
-        // residual exposes any work outside the instrumented phases.
-        let inner_sum = p.bucket_assign + p.counting_sort + p.order_sort + p.displacement_search;
-        let accounted = p.duplicate_check + inner_sum;
-        let residual = p.total.saturating_sub(accounted);
+        #[cfg(feature = "parallel-build")]
+        let parallel = p.seed_retries > 1 && rayon::current_num_threads() > 1;
+        #[cfg(not(feature = "parallel-build"))]
+        let parallel = false;
+        if parallel {
+            println!("  Seed phases overlap: summed times can exceed 100% of wall time.");
+        }
 
         println!(
             "  total              {}             100.0%",
@@ -150,11 +151,16 @@ fn main() {
             fmt_ms(p.displacement_search),
             pct(p.displacement_search, p.total)
         );
-        println!(
-            "    residual         {}             {}",
-            fmt_ms(residual),
-            pct(residual, p.total)
-        );
+        if !parallel {
+            let inner_sum =
+                p.bucket_assign + p.counting_sort + p.order_sort + p.displacement_search;
+            let residual = p.total.saturating_sub(p.duplicate_check + inner_sum);
+            println!(
+                "    residual         {}             {}",
+                fmt_ms(residual),
+                pct(residual, p.total)
+            );
+        }
 
         println!();
         println!("  seed_retries           {:>10}", p.seed_retries);

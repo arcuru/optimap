@@ -89,4 +89,11 @@ doc-test: test-doc book-test
 # --- CI-like checks ---
 
 # Run everything CI would run
-ci: fmt-check lint test-all doc book
+ci: fmt-check lint test-all doc book ci-parallel
+
+# Exercise the opt-in builder even on single-core runners.
+ci-parallel:
+    cargo clippy --features parallel-build --all-targets -- -D warnings -A unsafe-op-in-unsafe-fn -A clippy::too_many_arguments
+    RAYON_NUM_THREADS=2 cargo nextest run --features parallel-build
+    RAYON_NUM_THREADS=2 cargo test --doc --features parallel-build
+    cargo doc --no-deps --features parallel-build
