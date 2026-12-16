@@ -9,7 +9,7 @@ use bench_helpers::Sfc64;
 
 fn main() {
     if cfg!(feature = "parallel-build") {
-        panic!("parallel seed selection is nondeterministic");
+        panic!("profile_pilot requires sequential builds to compare per-seed work");
     }
     println!(
         "n,seed,chd_attempts,pilot_attempts,chd_max,pilot_max,chd_seeds,pilot_seeds,chd_bpk,pilot_bpk"
