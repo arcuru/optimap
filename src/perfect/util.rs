@@ -11,7 +11,7 @@
 /// independent hash family — varying `seed` re-permutes outputs across
 /// the full u64 range rather than shifting them.
 #[inline(always)]
-pub(super) fn mix(h: u64, seed: u64) -> u64 {
+pub(crate) fn mix(h: u64, seed: u64) -> u64 {
     let mut x = h ^ seed;
     x = x.wrapping_mul(0xbf58476d1ce4e5b9);
     x ^= x >> 30;
@@ -33,7 +33,7 @@ pub(super) fn bucket_of(h: u64, seed: u64, r: u64) -> usize {
 /// construction — two equal u64 hashes can never be perfect-hashed by
 /// any algorithm. Sort avoids the allocation-heavy HashSet on the hot
 /// construction path.
-pub(super) fn has_duplicate(hashes: &[u64]) -> bool {
+pub(crate) fn has_duplicate(hashes: &[u64]) -> bool {
     let mut sorted: Vec<u64> = hashes.to_vec();
     sorted.sort_unstable();
     sorted.windows(2).any(|w| w[0] == w[1])

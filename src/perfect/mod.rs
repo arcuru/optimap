@@ -42,7 +42,7 @@ pub mod bucketed;
 mod chd;
 mod phf;
 mod set;
-mod util;
+pub(crate) mod util;
 
 pub use bucketed::{
     BucketedConfig, BucketedPhf, MultilevelBucketedConfig, MultilevelBucketedPhf,

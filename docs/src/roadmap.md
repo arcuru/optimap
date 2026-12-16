@@ -496,22 +496,20 @@ choose a downstream design.
 
 ### Adjacent
 
-#### Sibling `src/filter/` — Binary Fuse / Xor8 read-only filters
+#### `src/filter/` — Binary Fuse8 implemented; Xor8 deferred
 
-**Difficulty**: Medium \
-**Expected impact**: bounded-FPR miss-safe value lookup at minimum
-total bits when composed with `PerfectMapUnchecked`. Useful in its own
-right for cache front-ends, dedup pipelines, hash-join probe sides.
+`BinaryFuse8` (Graf–Lemire 2022) builds a read-only filter from distinct
+`u64` hashes. A duplicate fails immediately. If the graph cannot be peeled,
+the builder changes seeds, returning `filter::BuildError::Exhausted` after
+32 failed attempts. The `filter` module doctest pairs it with
+`PerfectMapUnchecked`: negatives skip the value lookup, but a false positive
+returns an arbitrary stored value. Use `PerfectMap` for exact lookups.
 
-Not perfect-hash, but adjacent enough to live in-crate rather than as a
-separate dep. Binary Fuse (Graf-Lemire 2022) is the modern default:
-~9 bits/key at ~1/256 FPR, fast build, three hashes per query. Xor8 is
-a close second and simpler to implement. Both are build-once read-only,
-so they share the lifecycle model with `src/perfect/` even though they
-answer membership-with-FPR rather than perfect mapping. Composition
-pattern: `if filter.contains(k) { map.get_unchecked(k) } else { None }`
-— the filter rejects negatives before touching the value array, and the
-unchecked map carries zero key-storage overhead.
+On 100,000 fixed-seed hashes the fingerprint array used **9.50272 bits/key**
+(excluding metadata and build scratch). All members matched. Of 1,000,000
+disjoint queries, **3,897** matched (0.3897%, expected 1/256 ≈ 0.3906%).
+The test accepts 0.35–0.43% on this sample, not as a worst-case guarantee.
+Reproduce with `cargo test --lib filter::tests::fixed_seed_false_positive_rate -- --nocapture`.
 
 ### Build performance
 
