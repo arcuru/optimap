@@ -587,20 +587,36 @@ because the slow runs have outsized attempt counts.
 
 #### Smarter per-bucket displacement search (PTHash pilot table)
 
-**Difficulty**: Medium \
-**Expected impact**: orthogonal speedup to parallel multi-seed — attacks
-the *per-attempt* count instead of distributing it. Stacking both
-should compound.
+**Negative result: keep CHD as the default.** At 1M keys the pilot took
+more attempts on two of three streams, and its worst accepted pilot exceeded
+2.5 million. Changing the candidate sequence does not change how few free
+slots remain near saturation. The predicted drop to 25 attempts per bucket
+did not materialize: both variants still averaged over 1,000 at 1M.
 
-The profile shows 213 M displacement attempts at 1M for 200K buckets:
-`avg = 1064`/bucket, but the long tail dominates — `max_d = 1.32 M`.
-CHD's linear `d = 0, 1, 2, …` walk has no escape valve. PTHash's
-pilot table uses a per-bucket pilot index plus a precomputed
-displacement permutation so the search converges in `O(λ²)` expected
-attempts (vs CHD's near-`m/(m − occupied)` blow-up at minimal load).
-At λ=5, λ²=25 — three orders of magnitude smaller than the observed
-average. Even pessimistic constant factors make this the largest
-algorithmic lever in the queue.
+`PilotPhf` keeps CHD's bucket assignment, largest-first order and 32-bit
+per-bucket table. Pilot `d` selects a SplitMix64 mask derived from `seed + d`;
+the builder precomputes the first 256 masks and computes later ones on demand.
+It XORs the mask into each hash and mixes again before reduction so matching
+low bits do not force collisions at power-of-two capacities. This isolates
+pilot search, not full PTHash partitioning or compression.
+
+Run `cargo run --release --example profile_pilot` with default features.
+Each pair uses the same SFC64 stream, λ = 5 and `m = n`. Max is the largest
+accepted zero-based displacement. The last two columns apply to **both**
+variants: `seed_retries` includes the first seed, and bits/key counts the
+retained table and seed, not build scratch. No wall-clock comparison.
+
+| n | Stream seed | CHD attempts | Pilot attempts | CHD max | Pilot max | seed_retries | Bits/key |
+|--:|--:|--:|--:|--:|--:|--:|--:|
+| 10000 | 1 | 1846867 | 1779488 | 59672 | 37851 | 1 | 6.406400 |
+| 10000 | 2 | 2146999 | 2300863 | 77195 | 55629 | 1 | 6.406400 |
+| 10000 | 3 | 2748837 | 2395418 | 120774 | 77492 | 1 | 6.406400 |
+| 100000 | 1 | 21191781 | 20922878 | 168144 | 108840 | 1 | 6.400640 |
+| 100000 | 2 | 20056042 | 20529983 | 220013 | 100868 | 1 | 6.400640 |
+| 100000 | 3 | 22265059 | 22103546 | 290864 | 104558 | 1 | 6.400640 |
+| 1000000 | 1 | 211788238 | 208191513 | 838321 | 558505 | 1 | 6.400064 |
+| 1000000 | 2 | 212039029 | 215067919 | 1237992 | 2501556 | 1 | 6.400064 |
+| 1000000 | 3 | 210626565 | 212197155 | 2359326 | 1660431 | 1 | 6.400064 |
 
 #### Tunable `λ` (avg bucket size)
 

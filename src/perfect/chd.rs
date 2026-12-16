@@ -77,6 +77,28 @@ fn slot_of(h: u64, seed: u64, d: u32, m: u64) -> usize {
     (x % m) as usize
 }
 
+const PILOT_MASK_COUNT: usize = 256;
+
+#[inline]
+fn pilot_mask(d: u32, seed: u64) -> u64 {
+    mix64(seed.wrapping_add(u64::from(d)))
+}
+
+// SplitMix64 finalizer.
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn pilot_slot(hash: u64, mask: u64, m: u64) -> usize {
+    // Plain XOR followed by modulo cannot separate hashes with matching
+    // low bits at power-of-two capacities. Diffuse before reducing.
+    (mix64(hash ^ mask) % m) as usize
+}
+
 /// Per-phase timing + counter breakdown of one CHD construction.
 ///
 /// Returned alongside the PHF from [`ChdPhf::build_with_profile`]. All
@@ -148,6 +170,13 @@ impl ChdPhf {
         hashes: &[u64],
         m: usize,
     ) -> Result<(Self, ChdBuildProfile), BuildError> {
+        Self::build_impl::<false>(hashes, m)
+    }
+
+    fn build_impl<const PILOT: bool>(
+        hashes: &[u64],
+        m: usize,
+    ) -> Result<(Self, ChdBuildProfile), BuildError> {
         let n = hashes.len();
         assert!(m >= n, "PHF table size m={m} must be >= key count n={n}");
         assert!(
@@ -201,7 +230,14 @@ impl ChdPhf {
                         ..Default::default()
                     };
 
-                    match try_build_seed(hashes, m, r, seed, &mut local_profile, Some(&cancelled)) {
+                    match try_build_seed::<PILOT>(
+                        hashes,
+                        m,
+                        r,
+                        seed,
+                        &mut local_profile,
+                        Some(&cancelled),
+                    ) {
                         Ok(disp) => {
                             cancelled.store(true, Ordering::Release);
                             local_profile.seed_retries = seed_try + 1;
@@ -239,7 +275,7 @@ impl ChdPhf {
             for seed_try in 0..MAX_SEED_RETRIES {
                 profile.seed_retries = seed_try + 1;
                 let seed = SEED_BASE.wrapping_add(seed_try as u64);
-                match try_build_seed(hashes, m, r, seed, &mut profile, None) {
+                match try_build_seed::<PILOT>(hashes, m, r, seed, &mut profile, None) {
                     Ok(disp) => {
                         profile.total = t_total.elapsed();
                         return Ok((
@@ -258,6 +294,24 @@ impl ChdPhf {
         }
         Err(BuildError::Exhausted)
     }
+
+    #[inline]
+    fn index_impl<const PILOT: bool>(&self, hash: u64) -> usize {
+        if self.displacements.is_empty() {
+            // No keys, even if a nonzero capacity was requested.
+            return 0;
+        }
+        let r = self.displacements.len() as u64;
+        let m = self.m as u64;
+        let bucket = bucket_of(hash, self.seed, r);
+        // SAFETY: bucket_of returns a value in [0, r) by construction.
+        let d = unsafe { *self.displacements.get_unchecked(bucket) };
+        if PILOT {
+            pilot_slot(hash, pilot_mask(d, self.seed), m)
+        } else {
+            slot_of(hash, self.seed, d, m)
+        }
+    }
 }
 
 impl PerfectHashFunction for ChdPhf {
@@ -267,18 +321,7 @@ impl PerfectHashFunction for ChdPhf {
 
     #[inline]
     fn index(&self, hash: u64) -> usize {
-        if self.m == 0 {
-            // Empty key set — no slot can ever be requested validly.
-            // Return 0 as a benign sentinel; callers (PerfectMap::get)
-            // must check `slots.is_empty()` before indexing.
-            return 0;
-        }
-        let r = self.displacements.len() as u64;
-        let m = self.m as u64;
-        let bucket = bucket_of(hash, self.seed, r);
-        // SAFETY: bucket_of returns a value in [0, r) by construction.
-        let d = unsafe { *self.displacements.get_unchecked(bucket) };
-        slot_of(hash, self.seed, d, m)
+        self.index_impl::<false>(hash)
     }
 
     fn capacity(&self) -> usize {
@@ -305,12 +348,48 @@ impl PerfectHashFunction for ChdPhf {
     }
 }
 
+/// Opt-in CHD variant that XORs each hash with a mask derived from its
+/// bucket's pilot, then mixes and reduces it to a slot. The builder caches
+/// the first 256 masks per seed. Only the pilot indices survive construction.
+#[derive(Debug, Clone)]
+pub struct PilotPhf(ChdPhf);
+
+impl PilotPhf {
+    /// Build the PHF and return the same timing and counters as
+    /// [`ChdPhf::build_with_profile`].
+    pub fn build_with_profile(
+        hashes: &[u64],
+        m: usize,
+    ) -> Result<(Self, ChdBuildProfile), BuildError> {
+        ChdPhf::build_impl::<true>(hashes, m).map(|(phf, profile)| (Self(phf), profile))
+    }
+}
+
+impl PerfectHashFunction for PilotPhf {
+    fn build(hashes: &[u64], m: usize) -> Result<Self, BuildError> {
+        Self::build_with_profile(hashes, m).map(|(phf, _)| phf)
+    }
+
+    #[inline]
+    fn index(&self, hash: u64) -> usize {
+        self.0.index_impl::<true>(hash)
+    }
+
+    fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    fn bits_per_key(&self) -> f64 {
+        self.0.bits_per_key()
+    }
+}
+
 /// A non-trivial starting seed (splitmix64-style constant) keeps the first
 /// attempt's hash family distinct from the input hasher's identity.
 const SEED_BASE: u64 = 0xD6E8FEB86659FD93;
 
 /// One CHD construction attempt under a fixed `seed`.
-fn try_build_seed(
+fn try_build_seed<const PILOT: bool>(
     hashes: &[u64],
     m: usize,
     r: usize,
@@ -372,6 +451,13 @@ fn try_build_seed(
     let mut occupied: Vec<u64> = vec![0u64; m.div_ceil(64)];
     let mut tentative: Vec<u32> = Vec::with_capacity(16);
     let mut displacements: Vec<u32> = vec![0u32; r];
+    let mask_prefix: [u64; PILOT_MASK_COUNT];
+    let pilot_masks: &[u64] = if PILOT {
+        mask_prefix = std::array::from_fn(|d| pilot_mask(d as u32, seed));
+        &mask_prefix
+    } else {
+        &[]
+    };
 
     for &b in &order {
         let b_us = b as usize;
@@ -402,10 +488,22 @@ fn try_build_seed(
             }
             profile.displacement_attempts += 1;
             tentative.clear();
+            let mask = if PILOT {
+                pilot_masks
+                    .get(d as usize)
+                    .copied()
+                    .unwrap_or_else(|| pilot_mask(d, seed))
+            } else {
+                0
+            };
             let mut ok = true;
             for &ki in keys_in_bucket {
                 let h = hashes[ki as usize];
-                let s = slot_of(h, seed, d, m_u64);
+                let s = if PILOT {
+                    pilot_slot(h, mask, m_u64)
+                } else {
+                    slot_of(h, seed, d, m_u64)
+                };
                 if bitset_test(&occupied, s) || tentative.contains(&(s as u32)) {
                     ok = false;
                     break;
@@ -460,8 +558,37 @@ mod tests {
 
     #[test]
     fn build_empty() {
-        let phf = ChdPhf::build(&[], 0).unwrap();
-        assert_eq!(phf.capacity(), 0);
+        fn check<P: PerfectHashFunction>() {
+            for m in [0, 7] {
+                let phf = P::build(&[], m).unwrap();
+                assert_eq!(phf.capacity(), m);
+                assert_eq!(phf.bits_per_key(), 0.0);
+                assert_eq!(phf.index(42), 0);
+            }
+        }
+        check::<ChdPhf>();
+        check::<PilotPhf>();
+    }
+
+    #[test]
+    fn pilot_minimal_round_trip() {
+        let n = 1024;
+        // Plain XOR modulo n would put every key in a bucket in the same slot.
+        let hashes: Vec<_> = (0..n as u64).map(|i| i << 10).collect();
+        let (phf, profile) = PilotPhf::build_with_profile(&hashes, n).unwrap();
+        assert_eq!(phf.capacity(), n);
+        assert_eq!(profile.bucket_count, n.div_ceil(DEFAULT_LAMBDA));
+        assert!(profile.displacement_attempts > u64::from(profile.max_displacement_used));
+        // The serial build picks a deterministic seed and exercises the uncached path.
+        #[cfg(not(feature = "parallel-build"))]
+        assert!(profile.max_displacement_used as usize >= PILOT_MASK_COUNT);
+        let mut seen = vec![false; n];
+        for h in hashes {
+            let slot = phf.index(h);
+            assert!(!seen[slot], "collision at slot {slot}");
+            seen[slot] = true;
+        }
+        assert!(seen.into_iter().all(|filled| filled));
     }
 
     #[test]

@@ -298,7 +298,7 @@ pub use perfect::{
     BucketedConfig, BucketedPhf, BuildError, ChdBuildProfile, ChdPhf, MultilevelBucketedConfig,
     MultilevelBucketedPhf, MultilevelPlacements, PerfectHashFunction, PerfectMap,
     PerfectMapBucketed, PerfectMapConfig, PerfectMapMultilevelBucketed, PerfectMapSparse,
-    PerfectMapUnchecked, PerfectSet, PerfectSetBucketed, PerfectSetMultilevelBucketed,
+    PerfectMapUnchecked, PerfectSet, PerfectSetBucketed, PerfectSetMultilevelBucketed, PilotPhf,
 };
 
 // ── Set types ───────────────────────────────────────────────────────────────
