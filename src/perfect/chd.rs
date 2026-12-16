@@ -318,10 +318,8 @@ impl PerfectHashFunction for ChdPhf {
 
     #[inline]
     fn index(&self, hash: u64) -> usize {
-        if self.m == 0 {
-            // Empty key set — no slot can ever be requested validly.
-            // Return 0 as a benign sentinel; callers (PerfectMap::get)
-            // must check `slots.is_empty()` before indexing.
+        if self.displacements.is_empty() {
+            // No buckets: 0 is in range with slack and a sentinel at zero capacity.
             return 0;
         }
         let r = self.displacements.len() as u64;
@@ -514,6 +512,17 @@ mod tests {
     fn build_empty() {
         let phf = ChdPhf::build(&[], 0).unwrap();
         assert_eq!(phf.capacity(), 0);
+        assert_eq!(phf.index(42), 0);
+    }
+
+    #[test]
+    fn configured_empty_with_slack() {
+        let phf = ChdPhf::build_with_config(&[], 8, ChdConfig::default().with_lambda(3)).unwrap();
+        assert_eq!(phf.capacity(), 8);
+        assert_eq!(phf.bits_per_key(), 0.0);
+        for hash in [0, 42, u64::MAX] {
+            assert!(phf.index(hash) < phf.capacity());
+        }
     }
 
     #[test]
