@@ -293,10 +293,11 @@ pub use optimap::VacantEntry;
 // ── Perfect-hash maps ──────────────────────────────────────────────────────
 
 pub use perfect::{
-    BucketedConfig, BucketedPhf, BuildError, ChdBuildProfile, ChdPhf, MultilevelBucketedConfig,
-    MultilevelBucketedPhf, MultilevelPlacements, PerfectHashFunction, PerfectMap,
-    PerfectMapBucketed, PerfectMapConfig, PerfectMapMultilevelBucketed, PerfectMapSparse,
-    PerfectMapUnchecked, PerfectSet, PerfectSetBucketed, PerfectSetMultilevelBucketed,
+    BucketedConfig, BucketedPhf, BuildError, ChdBuildProfile, ChdConfig, ChdPhf,
+    MultilevelBucketedConfig, MultilevelBucketedPhf, MultilevelPlacements, PerfectHashFunction,
+    PerfectMap, PerfectMapBucketed, PerfectMapConfig, PerfectMapMultilevelBucketed,
+    PerfectMapSparse, PerfectMapUnchecked, PerfectSet, PerfectSetBucketed,
+    PerfectSetMultilevelBucketed,
 };
 
 // ── Set types ───────────────────────────────────────────────────────────────

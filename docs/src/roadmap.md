@@ -606,16 +606,36 @@ algorithmic lever in the queue.
 
 #### Tunable `λ` (avg bucket size)
 
-**Difficulty**: Low \
-**Expected impact**: speed-vs-space tradeoff at build time.
+**Implemented.** For the single-table CHD family, pass `ChdConfig::default().with_lambda(λ)` to
+`PerfectMap::from_entries_with_chd_config` (checked dense map) or `ChdPhf::build_with_config`
+(prehashed input). Supported integer values are 3 through 7. Existing constructors still use 5.
 
-`DEFAULT_LAMBDA = 5` is hardcoded in `src/perfect/chd.rs`. Lower λ
-means smaller buckets and an easier displacement search (faster
-build), at the cost of a larger displacement table (more bits/key).
-Higher λ does the opposite. Expose as a build-time const or a
-`ChdConfig` so callers building large maps can trade space for build
-time. Likely interacts with the parallel-build work — pick after
-profiling shows which stage is actually bottlenecked.
+Reproduce the counter grid with `cargo run --release --example profile_chd -- --lambda-grid`
+in the Nix devshell using default features (sequential CHD build). Each row uses the same
+SFC64 input hashes across λ for a given size and input seed (1, 2, or 3), with `m = n`.
+The recorded output used `rustc 1.96.0-nightly (a25435bcf 2026-03-29)`; ordering among equal-size
+buckets uses Rust's unstable sort, so attempt counts can change with the toolchain.
+Bits/key is the PHF diagnostic `(32 * r + 64) / (r * λ)`, where `r = ceil(n / λ)`;
+it excludes the map's entries and is the same for all three seeds at each `(n, λ)`.
+`seed_retries` counts seed families tried, including the successful first try.
+
+| Keys | λ | PHF bits/key | `displacement_attempts` seed 1 | Seed 2 | Seed 3 | `seed_retries` (1 / 2 / 3) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 3 | 10.667307 | 1,956,603 | 2,543,153 | 2,070,624 | 1 / 1 / 1 |
+| 100,000 | 4 | 8.000640 | 5,210,711 | 5,128,541 | 5,479,032 | 1 / 1 / 1 |
+| 100,000 | 5 | 6.400640 | 21,191,781 | 20,056,042 | 22,265,059 | 1 / 1 / 1 |
+| 100,000 | 6 | 5.333973 | 110,595,308 | 110,213,440 | 112,980,871 | 1 / 1 / 1 |
+| 100,000 | 7 | 4.572069 | 721,797,486 | 886,837,228 | 741,338,277 | 1 / 1 / 1 |
+| 1,000,000 | 3 | 10.666731 | 22,362,834 | 25,186,015 | 23,483,690 | 1 / 1 / 1 |
+| 1,000,000 | 4 | 8.000064 | 54,918,774 | 55,447,956 | 56,546,336 | 1 / 1 / 1 |
+| 1,000,000 | 5 | 6.400064 | 211,788,238 | 212,039,029 | 210,626,565 | 1 / 1 / 1 |
+| 1,000,000 | 6 | 5.333397 | 1,111,109,932 | 1,163,253,353 | 1,111,367,568 | 1 / 1 / 1 |
+| 1,000,000 | 7 | 4.571493 | 8,108,350,036 | 7,432,114,072 | 7,781,249,050 | 1 / 1 / 1 |
+
+At 1M, λ = 4 uses about 1.60 more PHF bits/key than λ = 5 but only about a quarter of the
+attempts. λ = 7 saves about 1.83 bits/key and requires 35–38× as many attempts. Every sampled
+build succeeded on its first CHD seed. This is a search-work comparison, not a latency result
+or a success-rate estimate. Keep λ = 5 as the default pending paired timings on a quiet host.
 
 ### Hot-path optimization
 

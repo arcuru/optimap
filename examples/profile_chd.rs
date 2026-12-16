@@ -11,8 +11,10 @@
 //!   2. Calls `ChdPhf::build_with_profile(&hashes, n)`.
 //!   3. Prints total wall time and the per-phase split alongside the
 //!      attempt-counter diagnostics.
+//!
+//! Pass `--lambda-grid` for a deterministic CSV of storage and attempt counts.
 
-use optimap::{ChdPhf, PerfectHashFunction};
+use optimap::{ChdConfig, ChdPhf, PerfectHashFunction};
 use std::time::Duration;
 
 #[path = "../benches/bench_helpers.rs"]
@@ -65,8 +67,35 @@ fn unique_hashes(n: usize, seed: u64) -> Vec<u64> {
     v
 }
 
+fn lambda_grid() {
+    if cfg!(feature = "parallel-build") {
+        eprintln!("--lambda-grid requires sequential CHD builds");
+        std::process::exit(2);
+    }
+    println!("n,input_seed,lambda,bits_per_key,displacement_attempts,seed_retries");
+    for n in [100_000, 1_000_000] {
+        for seed in [1, 2, 3] {
+            let hashes = unique_hashes(n, seed);
+            for lambda in 3..=7 {
+                let config = ChdConfig::default().with_lambda(lambda);
+                let (phf, p) = ChdPhf::build_with_config_and_profile(&hashes, n, config)
+                    .unwrap_or_else(|err| panic!("n={n}, input_seed={seed}, λ={lambda}: {err}"));
+                println!(
+                    "{n},{seed},{lambda},{:.6},{},{}",
+                    phf.bits_per_key(),
+                    p.displacement_attempts,
+                    p.seed_retries
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--lambda-grid") {
+        return lambda_grid();
+    }
     let sizes = parse_sizes(args.get(1).map(String::as_str));
     // Second arg: m / n load factor. 1.0 (default) is minimal-perfect; > 1
     // gives the displacement search slack and slashes the last buckets'

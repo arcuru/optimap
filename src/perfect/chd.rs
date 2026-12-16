@@ -7,25 +7,25 @@
 //! empty slot via `(secondary_hash(k) + d) mod m`. Lookup is two derived
 //! hashes + one displacement-table read + one modular add.
 //!
-//! Storage and `bits_per_key` accounting (default `λ = 5`, `r = ceil(n / λ)`
+//! Storage and `bits_per_key` accounting (`r = ceil(n / λ)`
 //! buckets for `n > 0` and `r = 0` for `n = 0`):
 //!
 //! - **Diagnostic (`bits_per_key`)**: returns `0.0` when `displacements` is
 //!   empty, and `(32 * r + 64) / (r * λ)` otherwise — counting the `r` `u32`
 //!   displacements plus the inline 64-bit `seed`, divided by `n_approx = r * λ`
 //!   because [`ChdPhf`] does not store `n` after build. That simplifies to
-//!   `6.4 + 64 / (5 * r)` bits/key, approaching `6.4` bits/key as `n` grows
-//!   (it excludes struct padding, `m`, the slice fat pointer, allocator
+//!   `6.4 + 64 / (5 * r)` bits/key at the default `λ = 5` (it excludes
+//!   inline `λ`, `m`, the slice fat pointer, struct padding, allocator
 //!   overhead, and the enclosing map's entry slots). When `n` is not a
-//!   multiple of `5`, `n_approx` exceeds `n` by up to `4` (understating bits
+//!   multiple of `λ`, `n_approx` exceeds `n` by up to `λ - 1` (understating bits
 //!   per actual key — noticeably for small `n`, negligible at large `n`),
 //!   while for small `r` the fixed 64-bit seed term dominates the numerator.
 //! - **Retained heap vs. diagnostic**: [`ChdPhf`] allocates only its
-//!   `Box<[u32]>` displacement table on the heap — `4 * ceil(n / 5)` requested
-//!   bytes (`~0.8` B/key; `0` when `n = 0`). The `seed`, `m`, slice header,
-//!   and struct padding live inline, and allocator metadata/rounding is
-//!   outside requested bytes. In dense `PerfectMap<u64, u64>`, total retained
-//!   requested heap bytes are `16 * n + 4 * ceil(n / 5)`.
+//!   `Box<[u32]>` displacement table on the heap — `4 * ceil(n / λ)` requested
+//!   bytes (`~0.8` B/key by default; `0` when `n = 0`). The `seed`, `λ`, `m`,
+//!   slice header, and struct padding live inline, and allocator metadata/rounding
+//!   is outside requested bytes. With default λ, dense `PerfectMap<u64, u64>`
+//!   retains `16 * n + 4 * ceil(n / 5)` requested heap bytes.
 //!   For `n = 0`, requested bytes and the diagnostic are both `0` (`0.00`
 //!   bits/key). For nonempty examples, requested heap is `16.80` B/key after
 //!   rounding, while `phf_bits_per_key()` reports `6.46`, `6.41`, `6.41`, and
@@ -45,10 +45,36 @@ use super::phf::{BuildError, PerfectHashFunction};
 use super::util::{bucket_of, has_duplicate};
 use std::time::{Duration, Instant};
 
-/// Default average bucket size. CHD's theoretical lower bound is around
-/// λ ≈ 4 for minimal PHFs; λ = 5 is a common practical default — fewer
-/// buckets, smaller displacement table, harder construction.
-const DEFAULT_LAMBDA: usize = 5;
+const DEFAULT_LAMBDA: u32 = 5;
+
+/// Build configuration for [`ChdPhf`]. Defaults to an average bucket size
+/// of 5. Larger values shrink the displacement table but can make the
+/// displacement search harder, especially for minimal tables.
+#[derive(Debug, Clone, Copy)]
+pub struct ChdConfig {
+    lambda: u32,
+}
+
+impl Default for ChdConfig {
+    fn default() -> Self {
+        Self {
+            lambda: DEFAULT_LAMBDA,
+        }
+    }
+}
+
+impl ChdConfig {
+    /// Set the target average bucket size, `λ`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lambda` is outside the supported range `3..=7`.
+    pub fn with_lambda(mut self, lambda: u32) -> Self {
+        assert!((3..=7).contains(&lambda), "CHD λ must be in 3..=7");
+        self.lambda = lambda;
+        self
+    }
+}
 
 /// How many independent (seed) hash families to try before giving up.
 /// Construction failure within MAX_SEED_RETRIES is extremely rare for
@@ -84,7 +110,9 @@ fn slot_of(h: u64, seed: u64, d: u32, m: u64) -> usize {
 /// `order_sort`, `displacement_search`) are summed across every retry that
 /// ran, so the parts add up to roughly `total − duplicate_check`. The
 /// `displacement_attempts` counter is incremented once per inner-loop `d`
-/// trial, again summed across retries.
+/// trial, again summed across retries. With `parallel-build`, the phase
+/// timings and search counters describe only the winning seed, and
+/// `seed_retries` is its one-based position in the seed sequence.
 ///
 /// Overhead on the construction path is ~10 `Instant::now` calls per build
 /// plus one `u64 += 1` per displacement attempt — sub-microsecond against
@@ -138,6 +166,8 @@ pub struct ChdPhf {
     displacements: Box<[u32]>,
     /// Table size `m` (slot domain).
     m: u32,
+    /// Used only for the storage diagnostic; lookup uses the bucket count.
+    lambda: u32,
 }
 
 impl ChdPhf {
@@ -147,6 +177,25 @@ impl ChdPhf {
     pub fn build_with_profile(
         hashes: &[u64],
         m: usize,
+    ) -> Result<(Self, ChdBuildProfile), BuildError> {
+        Self::build_with_config_and_profile(hashes, m, ChdConfig::default())
+    }
+
+    /// Build with an explicit average bucket size. See
+    /// [`PerfectHashFunction::build`] for slot sizing and errors.
+    pub fn build_with_config(
+        hashes: &[u64],
+        m: usize,
+        config: ChdConfig,
+    ) -> Result<Self, BuildError> {
+        Self::build_with_config_and_profile(hashes, m, config).map(|(phf, _)| phf)
+    }
+
+    /// Like [`Self::build_with_config`], returning the build profile as well.
+    pub fn build_with_config_and_profile(
+        hashes: &[u64],
+        m: usize,
+        config: ChdConfig,
     ) -> Result<(Self, ChdBuildProfile), BuildError> {
         let n = hashes.len();
         assert!(m >= n, "PHF table size m={m} must be >= key count n={n}");
@@ -165,6 +214,7 @@ impl ChdPhf {
                     seed: 0,
                     displacements: Box::new([]),
                     m: m as u32,
+                    lambda: config.lambda,
                 },
                 profile,
             ));
@@ -177,8 +227,7 @@ impl ChdPhf {
             return Err(BuildError::DuplicateHash);
         }
 
-        // r = ceil(n / λ), at least 1.
-        let r = ((n + DEFAULT_LAMBDA - 1) / DEFAULT_LAMBDA).max(1);
+        let r = n.div_ceil(config.lambda as usize);
 
         #[cfg(feature = "parallel-build")]
         {
@@ -211,6 +260,7 @@ impl ChdPhf {
                                     seed,
                                     displacements: disp.into_boxed_slice(),
                                     m: m as u32,
+                                    lambda: config.lambda,
                                 },
                                 local_profile,
                             ))
@@ -247,6 +297,7 @@ impl ChdPhf {
                                 seed,
                                 displacements: disp.into_boxed_slice(),
                                 m: m as u32,
+                                lambda: config.lambda,
                             },
                             profile,
                         ));
@@ -286,12 +337,12 @@ impl PerfectHashFunction for ChdPhf {
     }
 
     /// Diagnostic PHF bits per approximate key: returns `0.0` when empty,
-    /// otherwise `(32 * r + 64) / (r * 5) = 6.4 + 64 / (5 * r)` where
-    /// `r = ceil(n / 5)` is the displacement-table length.
+    /// otherwise `(32 * r + 64) / (r * λ)`, where `r = ceil(n / λ)` is the
+    /// displacement-table length and `λ` defaults to 5.
     ///
     /// Counts the `Box<[u32]>` displacements plus the inline 64-bit `seed`,
-    /// using `n_approx = r * 5` because `n` is not stored after build.
-    /// Excludes struct padding, `m`, the slice header, allocator overhead,
+    /// using `n_approx = r * λ` because `n` is not stored after build.
+    /// Excludes struct padding, `λ`, `m`, the slice header, allocator overhead,
     /// and the enclosing map's entry slots; this is distinct from retained
     /// heap bytes (`4 * r` requested bytes for `ChdPhf` alone).
     fn bits_per_key(&self) -> f64 {
@@ -299,8 +350,9 @@ impl PerfectHashFunction for ChdPhf {
             return 0.0;
         }
         // n is unknown to the PHF after build — approximate from λ.
-        let n_approx = (self.displacements.len() * DEFAULT_LAMBDA) as f64;
-        let bits = (self.displacements.len() * 32 + 64/* seed */) as f64;
+        let r = self.displacements.len() as f64;
+        let n_approx = r * f64::from(self.lambda);
+        let bits = r * 32.0 + 64.0; // displacements + seed
         bits / n_approx
     }
 }
