@@ -42,14 +42,14 @@ pub mod bucketed;
 mod chd;
 mod phf;
 mod set;
-mod util;
+pub(crate) mod util;
 
 pub use bucketed::{
     BucketedConfig, BucketedPhf, MultilevelBucketedConfig, MultilevelBucketedPhf,
     MultilevelPlacements, PerfectMapBucketed, PerfectMapMultilevelBucketed, PerfectSetBucketed,
     PerfectSetMultilevelBucketed,
 };
-pub use chd::{ChdBuildProfile, ChdConfig, ChdPhf};
+pub use chd::{ChdBuildProfile, ChdConfig, ChdPhf, PilotPhf};
 pub use phf::{BuildError, PerfectHashFunction};
 pub use set::PerfectSet;
 

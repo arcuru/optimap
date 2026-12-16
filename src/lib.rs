@@ -249,6 +249,7 @@ pub(crate) fn hash_tag(h: u64) -> u8 {
     }
 }
 
+pub mod filter;
 pub mod flat_btree;
 pub mod gaps;
 pub mod generic_map;
@@ -290,14 +291,15 @@ pub use optimap::OptiMap;
 pub use optimap::Policy;
 pub use optimap::VacantEntry;
 
-// ── Perfect-hash maps ──────────────────────────────────────────────────────
+// ── Static filters and perfect-hash maps ───────────────────────────────────
 
+pub use filter::BinaryFuse8;
 pub use perfect::{
     BucketedConfig, BucketedPhf, BuildError, ChdBuildProfile, ChdConfig, ChdPhf,
     MultilevelBucketedConfig, MultilevelBucketedPhf, MultilevelPlacements, PerfectHashFunction,
     PerfectMap, PerfectMapBucketed, PerfectMapConfig, PerfectMapMultilevelBucketed,
     PerfectMapSparse, PerfectMapUnchecked, PerfectSet, PerfectSetBucketed,
-    PerfectSetMultilevelBucketed,
+    PerfectSetMultilevelBucketed, PilotPhf,
 };
 
 // ── Set types ───────────────────────────────────────────────────────────────
