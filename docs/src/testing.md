@@ -23,6 +23,41 @@ cargo fuzz run fuzz_btree -- -max_total_time=3600  # Time-bounded (1 hour)
 RUSTFLAGS="" MIRIFLAGS="-Zmiri-disable-isolation" cargo miri test
 ```
 
+## Manual benchmark repeatability pilot
+
+The `Benchmark repeatability pilot` workflow is separate from correctness CI and never gates merges.
+Dispatch it once on a verified `main` SHA in public `arcuru/optimap` and confirm the run's actual head SHA.
+It takes no inputs and runs three separate standard `ubuntu-latest` allocations, capped at 20 minutes each.
+Do not rerun jobs or replace a failed allocation; save the full logs locally for every job, including failures, cancellations, or timeouts.
+There are no Actions caches or artifact uploads.
+
+Each allocation builds the locked `dispatch` benchmark with default features in a fresh target directory.
+The pilot uses `scripts/bench-repeatability/Cargo.lock` so that all allocations resolve the same dependencies without changing the library's usual unlocked builds.
+If a manifest change invalidates this lock, review and regenerate it before dispatch with `cargo generate-lockfile -Z lockfile-path --config 'resolver.lockfile-path="scripts/bench-repeatability/Cargo.lock"'` in the dev shell.
+The dev shell uses `-C target-cpu=native`, so do not reuse the executable across hosts.
+`A` and `A2` run `dispatch/lookup_hit/Ipo_raw/medium` in separate processes; `S` runs `dispatch/lookup_hit/FlatBTree_raw/medium` with the same fixed key stream.
+This is a large sensitivity contrast, not a test of whether the runner can detect a small code change.
+The three orders are `A A2 S`, `A2 S A`, and `S A A2`.
+Each process has a fresh Criterion directory and runs exactly one benchmark with a 1-second warmup, a 3-second measurement target, 30 samples, and no plots.
+The log records the allocation, SHA, CPU, toolchain, flags, trial order and timestamps, exit status, and the raw paired `iters` and `times` arrays for each trial.
+
+To smoke-test one allocation locally from the repository root on Linux (requires `jq` and `lscpu`):
+
+```bash
+nix develop --command bash scripts/bench-repeatability.sh 1
+```
+
+**Criteria (set before dispatch):** Compute each process's median of `times[i] / iters[i]` (nanoseconds per Criterion iteration, one full pass over the keys).
+
+- Within each allocation, `max(A, A2) / min(A, A2)` must be at most **1.05**.
+- Across all three allocations, the largest arithmetic mean of an A/A2 pair divided by the smallest must be at most **1.10**.
+- `S` must be at least **2×** both `A` and `A2` on every allocation.
+
+Report each allocation's medians, within-allocation ratio and both sensitivity ratios, plus the range and max/min ratio of the three A/A2 means.
+Do not pool samples or exclude any attempts.
+A missing or failed allocation makes the pilot inconclusive; a complete run that misses any limit is a negative result.
+Even if all limits are met, the result is descriptive for those allocations and that workload, not runner qualification for small regressions.
+
 ## Unit & Integration Tests
 
 Unit tests live alongside the implementation in `src/`; integration tests live in `tests/`. List the tests available in your checkout and build configuration:

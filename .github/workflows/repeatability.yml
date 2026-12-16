@@ -1,0 +1,31 @@
+name: Benchmark repeatability pilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.repository == 'arcuru/optimap' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        allocation: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          github_access_token: ""
+          enable_kvm: false
+
+      - name: Measure allocation
+        env:
+          ALLOCATION: ${{ matrix.allocation }}
+        run: nix develop --command bash scripts/bench-repeatability.sh "$ALLOCATION"
