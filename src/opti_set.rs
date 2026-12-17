@@ -125,7 +125,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
 
     /// Build a sorted set from input already sorted with no duplicates.
     /// Pins the backend to `FlatBTree`. See
-    /// [`FlatBTree::from_sorted_iter`] for details.
+    /// [`crate::FlatBTree::from_sorted_iter`] for details.
     pub fn from_sorted_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         OptiSet {
             inner: OptiMap::from_sorted_iter(iter.into_iter().map(|t| (t, ()))),
@@ -308,7 +308,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the current backend is not [`FlatBTree`]. Use
+    /// Panics if the current backend is not [`crate::FlatBTree`]. Use
     /// [`OptiSet::flat_btree`] or [`Hint::Sorted`] to guarantee a sorted backend.
     pub fn first(&self) -> Option<&T> {
         self.inner.first_key_value().map(|(k, _)| k)
@@ -318,7 +318,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the current backend is not [`FlatBTree`].
+    /// Panics if the current backend is not [`crate::FlatBTree`].
     pub fn last(&self) -> Option<&T> {
         self.inner.last_key_value().map(|(k, _)| k)
     }
@@ -327,7 +327,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the current backend is not [`FlatBTree`].
+    /// Panics if the current backend is not [`crate::FlatBTree`].
     pub fn pop_first(&mut self) -> Option<T> {
         self.inner.pop_first().map(|(k, _)| k)
     }
@@ -336,7 +336,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the current backend is not [`FlatBTree`].
+    /// Panics if the current backend is not [`crate::FlatBTree`].
     pub fn pop_last(&mut self) -> Option<T> {
         self.inner.pop_last().map(|(k, _)| k)
     }
@@ -345,7 +345,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the current backend is not [`FlatBTree`].
+    /// Panics if the current backend is not [`crate::FlatBTree`].
     pub fn iter_sorted(&self) -> impl Iterator<Item = &T> {
         self.inner.iter_sorted().map(|(k, _)| k)
     }
@@ -354,7 +354,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the current backend is not [`FlatBTree`].
+    /// Panics if the current backend is not [`crate::FlatBTree`].
     pub fn range<'a, Q, R>(&'a self, range: R) -> impl Iterator<Item = &'a T>
     where
         T: Borrow<Q> + 'a,
@@ -369,7 +369,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the current backend is not [`FlatBTree`].
+    /// Panics if the current backend is not [`crate::FlatBTree`].
     pub fn split_off<Q>(&mut self, at: &Q) -> Self
     where
         T: Borrow<Q>,
@@ -384,7 +384,7 @@ impl<T: Hash + Eq + Ord + Clone> OptiSet<T> {
     ///
     /// # Panics
     ///
-    /// Panics if either `self` or `other` has a non-[`FlatBTree`] backend.
+    /// Panics if either `self` or `other` has a non-[`crate::FlatBTree`] backend.
     pub fn append(&mut self, other: &mut Self) {
         self.inner.append(&mut other.inner);
     }
