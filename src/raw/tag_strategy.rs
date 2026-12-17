@@ -33,7 +33,7 @@
 //!   8-bit-channel designs. It unifies what used to be the `Byte1` trick (low
 //!   side: move the tag up a byte) and the `Ch` suffix (high side: move the
 //!   channel down) — same contract from opposite ends, same one-shift cost.
-//! - **Pure** = pure-Rust reduction ([`reduce_255_pure`]) instead of the
+//! - **Pure** = pure-Rust reduction (`reduce_255_pure`) instead of the
 //!   feature-gated `crate::hash_tag`.
 //!
 //! | strategy | trait | tag bits | values | channel bits |
