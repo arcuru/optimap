@@ -54,6 +54,75 @@ fn exercise<M: Map<i32, i32>>() {
     assert!(m.is_empty());
 }
 
+fn exercise_borrowed_str<M: Map<String, i32>>(mut m: M) {
+    let entries = [("item-a", 10), ("item", 20), ("item-b", 30), ("item-c", 40)];
+    for (key, value) in entries {
+        assert_eq!(Map::insert(&mut m, String::from(key), value), None);
+    }
+    assert_eq!(Map::len(&m), 4);
+
+    for (key, value) in entries {
+        assert_eq!(Map::get(&m, key), Some(&value), "{key}");
+        assert!(Map::contains_key(&m, key), "{key}");
+        let (stored_key, stored_value) = Map::get_key_value(&m, key).unwrap();
+        assert_eq!((stored_key.as_str(), *stored_value), (key, value));
+    }
+
+    let missing: &str = "item-d";
+    assert_eq!(Map::get(&m, missing), None);
+    assert!(!Map::contains_key(&m, missing));
+    assert_eq!(Map::get_key_value(&m, missing), None);
+    assert_eq!(Map::get_mut(&mut m, missing), None);
+
+    *Map::get_mut(&mut m, "item-a").unwrap() = 11;
+    assert_eq!(Map::get(&m, "item-a"), Some(&11));
+    assert_eq!(Map::remove(&mut m, "item"), Some(20));
+    assert_eq!(Map::len(&m), 3);
+    assert_eq!(
+        Map::remove_entry(&mut m, "item-a"),
+        Some((String::from("item-a"), 11))
+    );
+    assert_eq!(Map::len(&m), 2);
+
+    assert_eq!(Map::remove(&mut m, missing), None);
+    assert_eq!(Map::remove_entry(&mut m, missing), None);
+    assert_eq!(Map::len(&m), 2);
+    assert!(!Map::contains_key(&m, "item"));
+    assert!(!Map::contains_key(&m, "item-a"));
+    assert_eq!(Map::get(&m, "item-b"), Some(&30));
+    assert_eq!(Map::get(&m, "item-c"), Some(&40));
+}
+
+#[test]
+fn map_facade_borrowed_str_unordered_flat() {
+    exercise_borrowed_str(UnorderedFlatMap::<String, i32>::new());
+}
+
+#[test]
+fn map_facade_borrowed_str_flat_btree() {
+    exercise_borrowed_str(FlatBTree::new());
+}
+
+#[test]
+fn map_facade_borrowed_str_optimap_tomb() {
+    exercise_borrowed_str(OptiMap::tomb());
+}
+
+#[test]
+fn map_facade_borrowed_str_optimap_flat_btree() {
+    exercise_borrowed_str(OptiMap::flat_btree());
+}
+
+#[test]
+fn map_facade_borrowed_str_std_hashmap() {
+    exercise_borrowed_str(HashMap::new());
+}
+
+#[test]
+fn map_facade_borrowed_str_std_btreemap() {
+    exercise_borrowed_str(BTreeMap::new());
+}
+
 // ── Hash-dispatched backends ────────────────────────────────────────────────
 
 #[test]
