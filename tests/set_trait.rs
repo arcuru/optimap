@@ -1,4 +1,4 @@
-//! Tests for the Set and SortedSet traits, exercised across all concrete types.
+//! Tests for the Set and SortedSet traits and the OptiSet wrapper.
 
 use optimap::Set;
 
@@ -198,6 +198,49 @@ set_trait_tests!(
     hashbrown::HashSet<i32>,
     hashbrown::HashSet<String>
 );
+
+mod opti_set {
+    use optimap::{MapType, OptiSet};
+
+    fn exercise_borrowed_str(mut set: OptiSet<String>, backend: MapType) {
+        assert!(set.insert(String::from("take")));
+        assert!(set.insert(String::from("remove")));
+        assert!(set.insert(String::from("keep")));
+        assert_eq!(set.map_type(), backend);
+        assert_eq!(set.len(), 3);
+
+        assert!(set.contains("take"));
+        assert_eq!(set.get("take").map(String::as_str), Some("take"));
+        assert!(!set.contains("missing"));
+        assert_eq!(set.get("missing"), None);
+        assert_eq!(set.take("missing"), None);
+        assert!(!set.remove("missing"));
+        assert_eq!(set.len(), 3);
+
+        assert_eq!(set.take("take"), Some(String::from("take")));
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.take("take"), None);
+        assert!(!set.contains("take"));
+        assert_eq!(set.len(), 2);
+
+        assert!(set.remove("remove"));
+        assert_eq!(set.len(), 1);
+        assert!(!set.remove("remove"));
+        assert_eq!(set.get("remove"), None);
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.get("keep").map(String::as_str), Some("keep"));
+    }
+
+    #[test]
+    fn borrowed_str_tomb() {
+        exercise_borrowed_str(OptiSet::with_type(MapType::Tomb), MapType::Tomb);
+    }
+
+    #[test]
+    fn borrowed_str_flat_btree() {
+        exercise_borrowed_str(OptiSet::flat_btree(), MapType::FlatBTree);
+    }
+}
 
 // ── SortedSet tests ─────────────────────────────────────────────────────────
 
