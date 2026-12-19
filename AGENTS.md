@@ -61,7 +61,7 @@ The design space is parameterized by composable traits:
 | **Overflow storage** | `OverflowStrategy` | ByteSeparate (8-channel), BitSeparate (1-bit), UfmEmbedded (byte 15) |
 | **Group indexing** | `GroupLayout::GROUP_INDEX_REGION` | `HashRegion::High` = shift-based (`h >> shift`, default) or `HashRegion::Low` = AND-based (`h & mask`) |
 | **Group ops** | `GroupOps` / `Group<SLOT_MASK>` | 15-slot (0x7FFF) or 16-slot (0xFFFF) |
-| **Load factor** | `GroupLayout::LOAD_FACTOR_NUM/DEN` | Default 7/8 (87.5%), customizable per layout |
+| **Load factor** | `GroupLayout::LOAD_FACTOR_NUM/DEN` | `GroupLayout` defaults to 7/8 (87.5%) for overflow-bit layouts; individual layouts can override it |
 
 New design variants are ~30 lines: a type alias composing these traits. The `matrix_types` module in `src/lib.rs` has experimental combinations.
 
@@ -69,7 +69,7 @@ New design variants are ~30 lines: a type alias composing these traits. The `mat
 
 ## Project Structure
 
-- `src/` — All implementations behind `HashedMap`/`SortedMap`/`Set`/`SortedSet` traits
+- `src/` — All implementations, including the `Map`/`HashedMap`/`SortedMap`/`Set`/`SortedSet` trait implementations
   - `raw/` — Shared infrastructure:
     - `table_api.rs` — `RawTableApi<K,V>` trait (internal contract for all raw table backends)
     - `group_layout.rs` — `GroupLayout` trait + `Layout16`/`Layout16And` + named layouts
@@ -89,7 +89,7 @@ New design variants are ~30 lines: a type alias composing these traits. The `mat
   - `gaps/` — `Gaps` type alias (= `GenericMap` + `GapsLayout`)
   - `soa/` — SoA layout: `SoaRawTable<K,V,L>` + `SoaGenericMap` (separate key/value arrays)
   - `flat_btree/` — FlatBTree (B+ tree, independent architecture)
-  - `traits.rs` — `HashedMap`/`Set`/`SortedMap`/`SortedSet` traits + impls for hashbrown/std (a future `Map` facade trait will wrap whichever underlying trait each impl prefers — see `docs/src/roadmap.md`)
+  - `traits.rs` — `Map` facade and `HashedMap`/`SortedMap`/`Set`/`SortedSet` traits, plus impls for hashbrown/std
   - `generic_set.rs` — `GenericSet<T, M>` wrapper (set from any hash map via `HashedMap<T, ()>`)
   - `optimap.rs` — `OptiMap<K, V>` smart wrapper with dynamic backend selection (FlatBTree available via `OptiMap::flat_btree()` or `Hint::Sorted`)
   - `opti_set.rs` — `OptiSet<T>` smart set wrapper (wraps `OptiMap<T, ()>`; sorted via `OptiSet::flat_btree()` / `from_sorted_iter`)
@@ -102,8 +102,8 @@ New design variants are ~30 lines: a type alias composing these traits. The `mat
 - All designs use **foldhash** by default (avalanching, fast)
 - Overflow-bit designs (UFM, Splitsies, Gaps) are **tombstone-free** with O(1) miss termination
 - IPO/IPO64 use **tombstones** like hashbrown but with 254 hash values (vs hashbrown's 128)
-- 70% default load factor across all designs
-- Generic `HashedMap` trait (hash-dispatched) allows benchmarking all hash-map implementations + hashbrown uniformly. Sorted maps live behind `SortedMap` (Ord-dispatched). No type implements both — a structure picks one ordering and is efficient at one dispatch flavor.
+- `HashedMap` (hash dispatch) lets benchmarks compare hash-map implementations with hashbrown. `SortedMap` uses key ordering and adds sorted operations such as range queries. The `Map` facade exposes common operations across both families, requires `K: Hash + Eq + Ord`, and leaves sorted operations on `SortedMap`.
+- Most types implement only one of `HashedMap` and `SortedMap`. `FlatBTree` implements both: its `HashedMap` impl exists for `GenericSet` compatibility and scans leaves in O(n) for lookups because the borrowed key need not implement `Ord`. `SortedMap` and `Map` both use `FlatBTree`'s native ordered lookup.
 - `HashedMap` trait covers full std::HashMap interface: get/insert/remove/entry + get_key_value, remove_entry, retain, drain, reserve, shrink_to_fit, iter_mut, keys, values, values_mut, try_insert, into_keys, into_values
 - `GenericMap` also exposes `raw_entry()` / `raw_entry_mut()` (hashbrown shape) — `from_key` / `from_key_hashed_nocheck` / `from_hash` with a `Fn(&K) -> bool` eq closure. Lives outside the `HashedMap` trait (it's hash-dispatch-only and not offered by std/hashbrown via the trait surface).
 - `Set` trait mirrors HashedMap for sets: insert/contains/get/remove/take/retain/drain/reserve/shrink_to_fit/iter
