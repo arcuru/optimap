@@ -266,6 +266,43 @@ mod sorted_set {
         assert_eq!(s.last(), Some(&8));
     }
 
+    fn test_borrowed_split_and_append<S: SortedSet<String> + Default + Extend<String>>() {
+        let cases: [(&str, &[&str], &[&str]); 3] = [
+            ("charlie", &["alpha"], &["charlie", "golf", "india"]),
+            ("delta", &["alpha", "charlie"], &["golf", "india"]),
+            ("zulu", &["alpha", "charlie", "golf", "india"], &[]),
+        ];
+
+        for (pivot, expected_left, expected_right) in cases {
+            let mut left = S::default();
+            left.extend(["golf", "alpha", "india", "charlie"].map(String::from));
+            let mut right = left.split_off::<str>(pivot);
+
+            let left_keys: Vec<_> = left.iter_sorted().map(String::as_str).collect();
+            let right_keys: Vec<_> = right.iter_sorted().map(String::as_str).collect();
+            assert_eq!(left_keys, expected_left, "left of {pivot}");
+            assert_eq!(right_keys, expected_right, "at or right of {pivot}");
+
+            // Give the donor a key already in the receiver and one new key.
+            right.extend(["alpha", "echo"].map(String::from));
+            left.append(&mut right);
+
+            let union: Vec<_> = left.iter_sorted().map(String::as_str).collect();
+            assert_eq!(union, ["alpha", "charlie", "echo", "golf", "india"]);
+            assert_eq!(right.iter_sorted().next(), None);
+        }
+    }
+
+    #[test]
+    fn btree_set_borrowed_split_and_append() {
+        test_borrowed_split_and_append::<std::collections::BTreeSet<String>>();
+    }
+
+    #[test]
+    fn flat_btree_set_borrowed_split_and_append() {
+        test_borrowed_split_and_append::<optimap::FlatBTreeSet<String>>();
+    }
+
     #[test]
     fn btree_set() {
         test_sorted_basics::<std::collections::BTreeSet<i32>>();
