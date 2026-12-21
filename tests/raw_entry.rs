@@ -1,6 +1,6 @@
 //! Integration tests for the `raw_entry` / `raw_entry_mut` API.
 //!
-//! Each scenario runs against all five `GenericMap`-backed hash maps so the
+//! Shared scenarios run against six `GenericMap`-backed hash maps so the
 //! shared surface stays in lockstep.
 
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
@@ -60,8 +60,7 @@ fn from_key_read_hit_and_miss() {
 #[test]
 fn from_key_hashed_nocheck_read() {
     for_each_map!(map, {
-        // Pre-populate so the table grows past a single group — that way the
-        // wrong-hash probe below has a real chance to land elsewhere.
+        // Grow past a single group before testing prehashed lookups.
         for i in 0..256u32 {
             map.insert(format!("k{i}"), i as i32);
         }
@@ -69,18 +68,11 @@ fn from_key_hashed_nocheck_read() {
         let h = hash_one(&"hello".to_string(), map.hasher());
 
         let got = map.raw_entry().from_key_hashed_nocheck(h, "hello");
-        assert_eq!(got.map(|(_, v)| *v), Some(42));
+        assert_eq!(got.map(|(k, v)| (k.as_str(), *v)), Some(("hello", 42)));
 
-        // Wrong hash → spurious miss is the documented contract once the
-        // table is large enough that the wrong hash lands in a different
-        // group than the real key.
-        let miss = map
-            .raw_entry()
-            .from_key_hashed_nocheck(h ^ 0xDEAD_BEEF, "hello");
-        assert!(
-            miss.is_none(),
-            "wrong hash must miss on a multi-group table"
-        );
+        let absent = "absent";
+        let h = hash_one(&absent, map.hasher());
+        assert!(map.raw_entry().from_key_hashed_nocheck(h, absent).is_none());
     });
 }
 
@@ -96,7 +88,10 @@ fn from_hash_with_custom_eq() {
         let got = map
             .raw_entry()
             .from_hash(h, |stored| stored.as_bytes().first() == Some(&b'a'));
-        assert_eq!(got.map(|(_, v)| *v), Some(10));
+        assert_eq!(got.map(|(k, v)| (k.as_str(), *v)), Some(("alpha", 10)));
+
+        // The same hash reaches alpha, but the predicate rejects it.
+        assert!(map.raw_entry().from_hash(h, |_| false).is_none());
     });
 }
 

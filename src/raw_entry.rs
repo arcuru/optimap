@@ -51,7 +51,7 @@ where
     /// Look up by a borrowed form of the key, using a caller-supplied hash.
     ///
     /// The hash must match what the map's hasher would produce for an equal
-    /// key; otherwise lookup will spuriously miss.
+    /// key. A different hash may miss, but is not guaranteed to be rejected.
     pub fn from_key_hashed_nocheck<Q>(self, hash: u64, k: &Q) -> Option<(&'a K, &'a V)>
     where
         K: Borrow<Q>,
@@ -61,6 +61,10 @@ where
     }
 
     /// Look up by hash + a custom equality closure.
+    ///
+    /// Supply the hash the map's hasher would produce for the intended key.
+    /// A different hash may miss, but the lookup does not verify the full
+    /// hash before calling `is_match` on candidates.
     pub fn from_hash<F>(self, hash: u64, is_match: F) -> Option<(&'a K, &'a V)>
     where
         F: Fn(&K) -> bool,
@@ -98,6 +102,10 @@ where
     }
 
     /// Find or prepare-to-insert with a caller-supplied hash.
+    ///
+    /// The hash must match what the map's hasher would produce for an equal
+    /// key. A different hash may return `Vacant` even if the key is present,
+    /// or it may still find the entry.
     pub fn from_key_hashed_nocheck<Q>(self, hash: u64, k: &Q) -> RawEntryMut<'a, K, V, S, R>
     where
         K: Borrow<Q>,
@@ -107,6 +115,10 @@ where
     }
 
     /// Find or prepare-to-insert by hash + custom equality closure.
+    ///
+    /// Supply the hash the map's hasher would produce for the intended key.
+    /// A different hash may miss, but the lookup does not verify the full
+    /// hash before calling `is_match` on candidates.
     pub fn from_hash<F>(self, hash: u64, is_match: F) -> RawEntryMut<'a, K, V, S, R>
     where
         F: Fn(&K) -> bool,
