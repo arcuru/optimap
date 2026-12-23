@@ -501,6 +501,39 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::{BuildHasherDefault, Hasher};
+
+    // Keys are their own synthetic full hashes. These three share a low byte.
+    pub(super) const COLLIDING_KEYS: [u64; 3] = [0x012, 0x412, 0xc12];
+
+    #[derive(Default)]
+    pub(super) struct IdentityHasher(u64);
+
+    impl Hasher for IdentityHasher {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+
+        fn write(&mut self, _: &[u8]) {
+            panic!("fixture hashes only u64 keys");
+        }
+
+        fn write_u64(&mut self, value: u64) {
+            self.0 = value;
+        }
+    }
+
+    pub(super) type IdentityBuildHasher = BuildHasherDefault<IdentityHasher>;
+
+    pub(super) fn collision_hashes(builder: &IdentityBuildHasher) -> ([u64; 3], u8) {
+        let [a, b, missing] = COLLIDING_KEYS.map(|key| builder.hash_one(key));
+        assert!(a != b && a != missing && b != missing);
+        let tag = crate::hash_tag(a);
+        assert_ne!(tag, 0);
+        assert_eq!(crate::hash_tag(b), tag);
+        assert_eq!(crate::hash_tag(missing), tag);
+        ([a, b, missing], tag)
+    }
 
     fn entries_u64(n: u64) -> Vec<(u64, u64)> {
         (0..n).map(|i| (i, i.wrapping_mul(31))).collect()
@@ -546,6 +579,26 @@ mod tests {
         assert_eq!(m.len(), 1);
         assert_eq!(m.get(&42), Some(&"answer"));
         assert_eq!(m.get(&0), None);
+    }
+
+    #[test]
+    fn map_checked_short_tag_collision() {
+        let [a, b, missing] = COLLIDING_KEYS;
+        let m = PerfectMapBucketed::from_entries(
+            [(a, "first"), (b, "second")],
+            IdentityBuildHasher::default(),
+            &BucketedConfig::default(),
+        )
+        .unwrap();
+        let ([ha, hb, hm], tag) = collision_hashes(&m.hash_builder);
+        let bucket = m.phf.bucket(ha);
+        assert_eq!(m.phf.bucket(hb), bucket);
+        assert_eq!(m.phf.bucket(hm), bucket);
+        assert_eq!(m.tags[bucket].0.iter().filter(|&&t| t == tag).count(), 2);
+
+        assert_eq!(m.get(&a), Some(&"first"));
+        assert_eq!(m.get(&b), Some(&"second"));
+        assert_eq!(m.get(&missing), None);
     }
 
     #[test]

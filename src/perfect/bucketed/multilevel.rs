@@ -859,6 +859,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{COLLIDING_KEYS, IdentityBuildHasher, collision_hashes};
     use super::*;
     use crate::perfect::util::mix;
 
@@ -1119,6 +1120,35 @@ mod tests {
         for (k, v) in &entries {
             assert_eq!(m.get(k), Some(v), "key={k}");
         }
+    }
+
+    #[test]
+    fn map_checked_short_tag_collision_at_level_1() {
+        let [a, b, missing] = COLLIDING_KEYS;
+        // With λ₀ = λ₁ = 12, 17 entries give two buckets at each level.
+        // These 15 fillers join a and b in level-0 bucket 0, forcing overflow;
+        // the missing key also routes there, and all three share level-1 bucket 0.
+        let fillers = [34, 35, 36, 37, 38, 39, 43, 44, 47, 48, 50, 52, 56, 57, 58];
+        let entries = [(a, "first"), (b, "second")]
+            .into_iter()
+            .chain(fillers.map(|key| (key, "filler")));
+        let config = MultilevelBucketedConfig::default()
+            .with_lambda_0(12.0)
+            .with_lambda_1(12.0);
+        let m = PerfectMapMultilevelBucketed::from_entries(
+            entries,
+            IdentityBuildHasher::default(),
+            &config,
+        )
+        .unwrap();
+        let (hashes, tag) = collision_hashes(&m.hash_builder);
+        let bucket = m.phf.classify(hashes[0]).1;
+        assert_eq!(hashes.map(|hash| m.phf.classify(hash)), [(1, bucket); 3]);
+        assert_eq!(m.tags_l1[bucket].0.iter().filter(|&&t| t == tag).count(), 2);
+
+        assert_eq!(m.get(&a), Some(&"first"));
+        assert_eq!(m.get(&b), Some(&"second"));
+        assert_eq!(m.get(&missing), None);
     }
 
     #[test]
