@@ -450,14 +450,10 @@ impl Policy {
     /// `capacity` (or is empty), returns [`MapType::Splitsies`] as a safe
     /// default.
     pub fn backend_for(&self, capacity: usize) -> MapType {
-        let idx = self
-            .bands
-            .partition_point(|&(c, _)| c <= capacity)
-            .saturating_sub(1);
-        self.bands
-            .get(idx)
-            .map(|&(_, b)| b)
-            .unwrap_or(MapType::Splitsies)
+        let eligible = self.bands.partition_point(|&(c, _)| c <= capacity);
+        self.bands[..eligible]
+            .last()
+            .map_or(MapType::Splitsies, |&(_, backend)| backend)
     }
 
     /// Default policy used by [`Hint::Auto`] — single-band [`MapType::Tomb`].
@@ -1977,6 +1973,41 @@ mod tests {
         assert_eq!(p.backend_for(999_999), MapType::Ipo);
         assert_eq!(p.backend_for(1_000_000), MapType::Ufm);
         assert_eq!(p.backend_for(usize::MAX), MapType::Ufm);
+    }
+
+    #[test]
+    fn policy_backend_for_first_band_boundary() {
+        let empty = Policy::new();
+        assert_eq!(empty.backend_for(0), MapType::Splitsies);
+        assert_eq!(empty.backend_for(8), MapType::Splitsies);
+
+        let zero_first = Policy::new().band(0, MapType::Ufm);
+        assert_eq!(zero_first.backend_for(0), MapType::Ufm);
+
+        let policy = Policy::new().band(8, MapType::Ipo);
+        for (capacity, expected) in [
+            (0, MapType::Splitsies),
+            (7, MapType::Splitsies),
+            (8, MapType::Ipo),
+            (9, MapType::Ipo),
+        ] {
+            assert_eq!(
+                policy.backend_for(capacity),
+                expected,
+                "capacity {capacity}"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_constructor_uses_first_band_boundary() {
+        let policy = Policy::new().band(8, MapType::Ipo);
+        let empty = OptiMap::<u64, u64>::with_policy(policy.clone());
+        let below = OptiMap::<u64, u64>::with_policy_and_capacity(policy.clone(), 7);
+        let at = OptiMap::<u64, u64>::with_policy_and_capacity(policy, 8);
+        assert_eq!(empty.map_type(), MapType::Splitsies);
+        assert_eq!(below.map_type(), MapType::Splitsies);
+        assert_eq!(at.map_type(), MapType::Ipo);
     }
 
     #[test]
