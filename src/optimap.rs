@@ -813,12 +813,17 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
         let result = dispatch_mut!(self, insert, key, value);
         // Overwrites (Some result) never grow; skip the post-check.
         if result.is_none() {
-            let cap_after = self.capacity();
-            if cap_after != cap_before {
-                self.maybe_transition_after_grow(cap_after);
-            }
+            self.check_growth(cap_before);
         }
         result
+    }
+
+    #[inline]
+    fn check_growth(&mut self, cap_before: usize) {
+        let cap_after = self.capacity();
+        if cap_after != cap_before {
+            self.maybe_transition_after_grow(cap_after);
+        }
     }
 
     #[cold]
@@ -1008,7 +1013,13 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
         key: K,
         value: V,
     ) -> Result<(), crate::traits::OccupiedError<K, V>> {
-        dispatch_mut!(self, try_insert, key, value)
+        if matches!(self.backend, Backend::Pinned) {
+            return dispatch_mut!(self, try_insert, key, value);
+        }
+        let cap_before = self.capacity();
+        dispatch_mut!(self, try_insert, key, value)?;
+        self.check_growth(cap_before);
+        Ok(())
     }
 
     /// Gets the given key's corresponding entry in the map for in-place
@@ -1830,6 +1841,41 @@ mod tests {
         for i in 0..1_000u64 {
             assert_eq!(map.get(&i), Some(&i));
         }
+    }
+
+    #[test]
+    fn try_insert_crosses_policy_band() {
+        use std::collections::HashMap;
+
+        const THRESHOLD: usize = 32;
+        let policy = Policy::new()
+            .band(0, MapType::Splitsies)
+            .band(THRESHOLD, MapType::Ipo);
+        let mut map = OptiMap::with_policy_and_capacity(policy, 1);
+        let mut expected = HashMap::new();
+        assert!((1..THRESHOLD).contains(&map.capacity()));
+
+        for key in 0..=THRESHOLD {
+            assert_eq!(map.map_type(), MapType::Splitsies);
+            assert_eq!(map.try_insert(key, key + 1), Ok(()));
+            expected.insert(key, key + 1);
+            let capacity = map.capacity();
+            let backend = map.map_type();
+
+            let err = map.try_insert(key, 300).unwrap_err();
+            assert_eq!((err.key, err.value), (key, 300));
+            assert_eq!((map.capacity(), map.map_type()), (capacity, backend));
+            assert_eq!(map.len(), expected.len());
+            assert_eq!(
+                map.iter().map(|(&k, &v)| (k, v)).collect::<HashMap<_, _>>(),
+                expected
+            );
+            if capacity >= THRESHOLD {
+                assert_eq!(backend, MapType::Ipo);
+                return;
+            }
+        }
+        panic!("vacant inserts never crossed the threshold");
     }
 
     #[test]
