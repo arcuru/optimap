@@ -20,6 +20,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use optimap::matrix_types::HighTag128_TombMap;
 use optimap::{Gaps, IPO64, InPlaceOverflow, Splitsies, UnorderedFlatMap};
 
 // ── Global tracking allocator ──────────────────────────────────────────────
@@ -168,6 +169,7 @@ macro_rules! impl_cap {
 impl_cap!(UnorderedFlatMap);
 impl_cap!(Splitsies);
 impl_cap!(InPlaceOverflow);
+impl_cap!(HighTag128_TombMap);
 impl_cap!(IPO64);
 impl_cap!(Gaps);
 
@@ -219,7 +221,7 @@ fn churn_cycles<M: Cap>(label: &str) {
 
 #[cfg(not(feature = "parallel-build"))]
 fn retained_footprint() {
-    use optimap::{PerfectMap, matrix_types::HighTag128_TombMap};
+    use optimap::PerfectMap;
 
     for n in [0, 1_000, 7_168, 7_169, 100_000] {
         // An odd multiplier gives distinct nonzero keys, leaving zero for a miss.
@@ -298,6 +300,7 @@ fn all_scenarios() {
     lifecycle::<UnorderedFlatMap<String, Vec<u32>>>("lifecycle: UnorderedFlatMap");
     lifecycle::<Splitsies<String, Vec<u32>>>("lifecycle: Splitsies");
     lifecycle::<InPlaceOverflow<String, Vec<u32>>>("lifecycle: InPlaceOverflow");
+    lifecycle::<HighTag128_TombMap<String, Vec<u32>>>("lifecycle: Tomb");
     lifecycle::<IPO64<String, Vec<u32>>>("lifecycle: IPO64");
     lifecycle::<Gaps<String, Vec<u32>>>("lifecycle: Gaps");
 
@@ -305,6 +308,7 @@ fn all_scenarios() {
     cap_no_inserts::<UnorderedFlatMap<String, Vec<u32>>>("cap_no_inserts: UFM");
     cap_no_inserts::<Splitsies<String, Vec<u32>>>("cap_no_inserts: Splitsies");
     cap_no_inserts::<InPlaceOverflow<String, Vec<u32>>>("cap_no_inserts: IPO");
+    cap_no_inserts::<HighTag128_TombMap<String, Vec<u32>>>("cap_no_inserts: Tomb");
     cap_no_inserts::<IPO64<String, Vec<u32>>>("cap_no_inserts: IPO64");
     cap_no_inserts::<Gaps<String, Vec<u32>>>("cap_no_inserts: Gaps");
 
@@ -312,6 +316,7 @@ fn all_scenarios() {
     cap_partial_fill::<UnorderedFlatMap<String, Vec<u32>>>("cap_partial_fill: UFM");
     cap_partial_fill::<Splitsies<String, Vec<u32>>>("cap_partial_fill: Splitsies");
     cap_partial_fill::<InPlaceOverflow<String, Vec<u32>>>("cap_partial_fill: IPO");
+    cap_partial_fill::<HighTag128_TombMap<String, Vec<u32>>>("cap_partial_fill: Tomb");
     cap_partial_fill::<IPO64<String, Vec<u32>>>("cap_partial_fill: IPO64");
     cap_partial_fill::<Gaps<String, Vec<u32>>>("cap_partial_fill: Gaps");
 
@@ -319,6 +324,7 @@ fn all_scenarios() {
     churn_cycles::<UnorderedFlatMap<String, Vec<u32>>>("churn_cycles: UnorderedFlatMap");
     churn_cycles::<Splitsies<String, Vec<u32>>>("churn_cycles: Splitsies");
     churn_cycles::<InPlaceOverflow<String, Vec<u32>>>("churn_cycles: InPlaceOverflow");
+    churn_cycles::<HighTag128_TombMap<String, Vec<u32>>>("churn_cycles: Tomb");
     churn_cycles::<IPO64<String, Vec<u32>>>("churn_cycles: IPO64");
     churn_cycles::<Gaps<String, Vec<u32>>>("churn_cycles: Gaps");
 
