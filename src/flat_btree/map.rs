@@ -2328,6 +2328,51 @@ mod tests {
     }
 
     #[test]
+    fn ranges_after_retain_empties_consecutive_leaves() {
+        use std::collections::BTreeMap;
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+
+        let cap = NodeLayout::<u64, u64>::LEAF_CAP as u64;
+        let pairs = (0..6 * cap).map(|key| (key, key * 10));
+        let mut ours = FlatBTree::from_sorted_iter(pairs.clone());
+        let mut std_map: BTreeMap<_, _> = pairs.collect();
+
+        // Confirm six distinct packed leaves, then empty leaves 1, 2, 4 and 5.
+        let mut leaves = Vec::new();
+        for start in (0..6).map(|i| i * cap) {
+            let leaf = ours.tree.search(&start).unwrap().0;
+            assert!(!leaves.contains(&leaf));
+            assert_eq!(ours.tree.search(&(start + cap - 1)).unwrap().0, leaf);
+            leaves.push(leaf);
+        }
+        let keep = |key: &u64, _: &mut u64| matches!(key / cap, 0 | 3);
+        ours.retain(keep);
+        std_map.retain(keep);
+        assert!(ours.iter().eq(std_map.iter()));
+
+        for bounds in [
+            (Included(cap), Unbounded),
+            (Unbounded, Excluded(cap)),
+            (Included(4 * cap), Unbounded),
+            (Included(3 * cap), Excluded(4 * cap)),
+        ] {
+            assert!(ours.range(bounds).eq(std_map.range(bounds)), "{bounds:?}");
+            let mutate = |(&k, v): (&u64, &mut u64)| {
+                let before = *v;
+                *v += 1;
+                (k, before)
+            };
+            assert!(
+                ours.range_mut(bounds)
+                    .map(mutate)
+                    .eq(std_map.range_mut(bounds).map(mutate)),
+                "{bounds:?}"
+            );
+            assert!(ours.iter().eq(std_map.iter()), "{bounds:?} after range_mut");
+        }
+    }
+
+    #[test]
     fn range_with_string_keys() {
         let mut map = FlatBTree::new();
         map.insert("apple".to_string(), 1);
