@@ -159,10 +159,11 @@ impl<K, V> FusedIterator for IntoIter<K, V> {}
 
 type S = DefaultHashBuilder;
 
-/// Dispatches a method on a 7-variant enum, returning the result directly.
+/// Dispatches to the backend entry variants, with an optional custom arm.
 macro_rules! entry_match {
-    ($self:expr, $method:ident $(, $arg:expr)*) => {
+    ($self:expr, $method:ident $(, $arg:expr)* $(; $pattern:pat => $result:expr)?) => {
         match $self {
+            $($pattern => $result,)?
             Self::Ufm(e) => e.$method($($arg),*),
             Self::Splitsies(e) => e.$method($($arg),*),
             Self::Ipo(e) => e.$method($($arg),*),
@@ -193,7 +194,14 @@ pub enum OccupiedEntry<'a, K, V> {
 }
 
 /// A view into a vacant entry in an [`OptiMap`].
+///
+/// Policy-driven maps return [`VacantEntry::Auto`] so insertion can switch
+/// backends if the table grows. Code that previously matched every backend
+/// variant must add a `VacantEntry::Auto(_)` arm or a catch-all. The entry
+/// methods work with all variants.
 pub enum VacantEntry<'a, K, V> {
+    /// A vacancy that borrows the map itself, not its current backend.
+    Auto(auto_entry::Vacant<'a, K, V>),
     Ufm(crate::map::VacantEntry<'a, K, V, S>),
     Splitsies(crate::split_overflow::map::VacantEntry<'a, K, V, S>),
     Ipo(crate::in_place_overflow::map::VacantEntry<'a, K, V, S>),
@@ -201,6 +209,16 @@ pub enum VacantEntry<'a, K, V> {
     Gaps(crate::gaps::map::VacantEntry<'a, K, V, S>),
     Ipo64(crate::ipo64::map::VacantEntry<'a, K, V, S>),
     FlatBTree(crate::flat_btree::map::VacantEntry<'a, K, V>),
+}
+
+mod auto_entry {
+    use super::OptiMap;
+
+    /// Opaque payload: only `OptiMap::entry` can establish a vacancy.
+    pub struct Vacant<'a, K, V> {
+        pub(super) map: &'a mut OptiMap<K, V>,
+        pub(super) key: K,
+    }
 }
 
 impl<'a, K: Hash + Eq + Ord + Clone, V> Entry<'a, K, V> {
@@ -292,17 +310,22 @@ impl<'a, K, V> OccupiedEntry<'a, K, V> {
 impl<'a, K: Hash + Eq + Ord + Clone, V> VacantEntry<'a, K, V> {
     /// Insert a value and return a mutable reference.
     pub fn insert(self, value: V) -> &'a mut V {
-        entry_match!(self, insert, value)
+        entry_match!(self, insert, value; Self::Auto(e) => {
+            let lookup = e.key.clone();
+            e.map.insert(e.key, value);
+            // Borrow the value only after insert has finished any migration.
+            e.map.get_mut(&lookup).expect("just inserted the entry")
+        })
     }
 
     /// Gets a reference to the key.
     pub fn key(&self) -> &K {
-        entry_match!(self, key)
+        entry_match!(self, key; Self::Auto(e) => &e.key)
     }
 
     /// Takes ownership of the key.
     pub fn into_key(self) -> K {
-        entry_match!(self, into_key)
+        entry_match!(self, into_key; Self::Auto(e) => e.key)
     }
 }
 
@@ -1023,8 +1046,15 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
     }
 
     /// Gets the given key's corresponding entry in the map for in-place
-    /// manipulation.
+    /// manipulation. In a policy-driven map, obtaining a vacant entry does
+    /// not grow the map. Inserting through it re-evaluates the policy if the
+    /// table grows, just like [`Self::insert`].
     pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
+        // A vacant entry must be able to replace the backend without holding
+        // a borrow into it. Keep the existing dispatch for occupied and pinned entries.
+        if matches!(self.backend, Backend::Auto(_)) && !self.contains_key(&key) {
+            return Entry::Vacant(VacantEntry::Auto(auto_entry::Vacant { map: self, key }));
+        }
         match &mut self.inner {
             Inner::Ufm(m) => match m.entry(key) {
                 crate::map::Entry::Occupied(e) => Entry::Occupied(OccupiedEntry::Ufm(e)),
