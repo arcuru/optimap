@@ -7,16 +7,14 @@
 #   ./scripts/sweep-btree.sh --op insert           # one operation only
 #   ./scripts/sweep-btree.sh --plot-only           # re-plot from latest CSV
 #
-# Honours BENCH_RUN_DIR for bench-overnight.sh bundling. See sweep-bench.sh
-# header for the storage layout.
+# Honours BENCH_RUN_DIR for bench-overnight.sh bundling and --plot-only.
+# See the sweep-bench.sh header for run selection and storage layout.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RESULTS_DIR="$PROJECT_DIR/bench-results"
-
-mkdir -p "$RESULTS_DIR/runs"
 
 PLOT_ONLY=false
 SWEEP_ARGS=()
@@ -28,17 +26,23 @@ for arg in "$@"; do
     fi
 done
 
-if [[ -z "${BENCH_RUN_DIR:-}" ]]; then
-    TIMESTAMP=$(date +%Y-%m-%d-%H%M%S)
-    SHA=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo "nogit")
-    RUN_DIR="$RESULTS_DIR/runs/${TIMESTAMP}-${SHA}-btree"
-    mkdir -p "$RUN_DIR/plots"
+CSV_NAME=sweep-btree.csv
+if [[ "$PLOT_ONLY" == true ]]; then
+    source "$SCRIPT_DIR/sweep-run-dir.sh"
+    RUN_DIR=$(resolve_sweep_run_dir "$RESULTS_DIR" "$CSV_NAME")
 else
-    RUN_DIR="$BENCH_RUN_DIR"
-    mkdir -p "$RUN_DIR/plots"
+    mkdir -p "$RESULTS_DIR/runs"
+    if [[ -z "${BENCH_RUN_DIR:-}" ]]; then
+        TIMESTAMP=$(date +%Y-%m-%d-%H%M%S)
+        SHA=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo "nogit")
+        RUN_DIR="$RESULTS_DIR/runs/${TIMESTAMP}-${SHA}-btree"
+    else
+        RUN_DIR="$BENCH_RUN_DIR"
+    fi
 fi
+mkdir -p -- "$RUN_DIR/plots"
 
-CSV="$RUN_DIR/sweep-btree.csv"
+CSV="$RUN_DIR/$CSV_NAME"
 LOG="$RUN_DIR/stdout.sweep-btree.log"
 
 if [[ "$PLOT_ONLY" == false ]]; then
@@ -52,26 +56,22 @@ if [[ "$PLOT_ONLY" == false ]]; then
     ROWS=$(( $(wc -l < "$CSV") - 1 ))
     echo "Saved $ROWS data rows to $CSV"
 else
-    if [[ ! -f "$CSV" ]]; then
-        echo "No sweep-btree.csv in $RUN_DIR. Run without --plot-only first."
-        exit 1
-    fi
     echo "Re-plotting from $CSV"
 fi
 
 echo "Generating plots..."
-nix shell nixpkgs#gnuplot -c gnuplot \
-    -e "csv='$CSV'; outdir='$RUN_DIR/plots'" \
-    "$SCRIPT_DIR/sweep-btree-plot.gp"
+( CDPATH= cd -- "$RUN_DIR/." && nix shell nixpkgs#gnuplot -c gnuplot \
+    -e "csv='$CSV_NAME'; outdir='plots'" "$SCRIPT_DIR/sweep-btree-plot.gp" )
 
-PNGS=$(ls "$RUN_DIR/plots/"btree-*.png 2>/dev/null | sort)
-if [[ -n "$PNGS" ]]; then
+shopt -s nullglob
+PNGS=("$RUN_DIR/plots/"btree-*.png)
+if (( ${#PNGS[@]} )); then
     echo "Plots:"
-    echo "$PNGS" | while read -r f; do echo "  $f"; done
+    printf '  %s\n' "${PNGS[@]}"
 else
     echo "Warning: no plots generated"
 fi
 
-if [[ -z "${BENCH_RUN_DIR:-}" ]]; then
+if [[ "$PLOT_ONLY" == false && -z "${BENCH_RUN_DIR:-}" ]]; then
     ln -sfn "runs/$(basename "$RUN_DIR")" "$RESULTS_DIR/latest"
 fi

@@ -9,9 +9,11 @@
 #   ./scripts/sweep-bench.sh --plot-only          # re-plot from latest CSV
 #
 # Storage:
-#   Each invocation writes into bench-results/runs/<ts>-<sha>/ unless
+#   A benchmark run writes into bench-results/runs/<ts>-<sha>/ unless
 #   BENCH_RUN_DIR is exported (in which case it appends to that dir — used by
 #   bench-overnight.sh to bundle multiple benches into one run).
+#   --plot-only uses BENCH_RUN_DIR, then latest if it contains the sweep CSV,
+#   otherwise the newest matching dated run. It only writes plots.
 #
 #     bench-results/
 #     ├── runs/2026-06-01-220000-c137aee/
@@ -19,7 +21,7 @@
 #     │   ├── plots/{insert,lookup_hit,...}.png
 #     │   ├── stdout.sweep.log
 #     │   └── meta.json
-#     ├── latest -> runs/<...>           (always points at most recent run)
+#     ├── latest -> runs/<...>           (most recent standalone or curated run)
 #     └── (older flat files left as historical)
 
 set -euo pipefail
@@ -27,8 +29,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RESULTS_DIR="$PROJECT_DIR/bench-results"
-
-mkdir -p "$RESULTS_DIR/runs"
 
 # Check for --plot-only flag
 PLOT_ONLY=false
@@ -41,16 +41,21 @@ for arg in "$@"; do
     fi
 done
 
-# Resolve run dir: caller-provided BENCH_RUN_DIR or a fresh dated one
-if [[ -z "${BENCH_RUN_DIR:-}" ]]; then
-    TIMESTAMP=$(date +%Y-%m-%d-%H%M%S)
-    SHA=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo "nogit")
-    RUN_DIR="$RESULTS_DIR/runs/${TIMESTAMP}-${SHA}"
-    mkdir -p "$RUN_DIR/plots"
+CSV_NAME=sweep.csv
+if [[ "$PLOT_ONLY" == true ]]; then
+    source "$SCRIPT_DIR/sweep-run-dir.sh"
+    RUN_DIR=$(resolve_sweep_run_dir "$RESULTS_DIR" "$CSV_NAME")
 else
-    RUN_DIR="$BENCH_RUN_DIR"
-    mkdir -p "$RUN_DIR/plots"
+    mkdir -p "$RESULTS_DIR/runs"
+    if [[ -z "${BENCH_RUN_DIR:-}" ]]; then
+        TIMESTAMP=$(date +%Y-%m-%d-%H%M%S)
+        SHA=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo "nogit")
+        RUN_DIR="$RESULTS_DIR/runs/${TIMESTAMP}-${SHA}"
+    else
+        RUN_DIR="$BENCH_RUN_DIR"
+    fi
 fi
+mkdir -p -- "$RUN_DIR/plots"
 
 write_meta_once() {
     local meta="$RUN_DIR/meta.json"
@@ -84,12 +89,11 @@ write_meta_once() {
 EOF
 }
 
-write_meta_once
-
-CSV="$RUN_DIR/sweep.csv"
+CSV="$RUN_DIR/$CSV_NAME"
 LOG="$RUN_DIR/stdout.sweep.log"
 
 if [[ "$PLOT_ONLY" == false ]]; then
+    write_meta_once
     echo "Run dir: $RUN_DIR"
     echo "Args:    ${SWEEP_ARGS[*]:-<none>}"
     echo "Running sweep benchmark..."
@@ -105,29 +109,26 @@ if [[ "$PLOT_ONLY" == false ]]; then
     ROWS=$(( $(wc -l < "$CSV") - 1 ))
     echo "Saved $ROWS data rows to $CSV"
 else
-    if [[ ! -f "$CSV" ]]; then
-        echo "No sweep.csv in $RUN_DIR. Run without --plot-only first."
-        exit 1
-    fi
     echo "Re-plotting from $CSV"
 fi
 
 # ── Generate plots ───────────────────────────────────────────────────────
 echo "Generating plots..."
-nix shell nixpkgs#gnuplot -c gnuplot \
-    -e "csv='$CSV'; outdir='$RUN_DIR/plots'" \
-    "$SCRIPT_DIR/sweep-plot.gp"
+# Keep caller paths out of the gnuplot expression and its awk commands.
+( CDPATH= cd -- "$RUN_DIR/." && nix shell nixpkgs#gnuplot -c gnuplot \
+    -e "csv='$CSV_NAME'; outdir='plots'" "$SCRIPT_DIR/sweep-plot.gp" )
 
-PNGS=$(ls "$RUN_DIR/plots/"*.png 2>/dev/null | sort)
-if [[ -n "$PNGS" ]]; then
+shopt -s nullglob
+PNGS=("$RUN_DIR/plots/"*.png)
+if (( ${#PNGS[@]} )); then
     echo "Plots:"
-    echo "$PNGS" | while read -r f; do echo "  $f"; done
+    printf '  %s\n' "${PNGS[@]}"
 else
     echo "Warning: no plots generated"
 fi
 
 # Update latest pointer (only if we created the dir ourselves, to avoid the
 # overnight wrapper repeatedly clobbering the symlink mid-run).
-if [[ -z "${BENCH_RUN_DIR:-}" ]]; then
+if [[ "$PLOT_ONLY" == false && -z "${BENCH_RUN_DIR:-}" ]]; then
     ln -sfn "runs/$(basename "$RUN_DIR")" "$RESULTS_DIR/latest"
 fi
