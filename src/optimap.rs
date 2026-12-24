@@ -416,21 +416,46 @@ pub enum Hint {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Policy {
-    // Sorted ascending by min_capacity. By convention, bands[0].0 == 0.
-    bands: Vec<(usize, MapType)>,
+    bands: Bands,
+}
+
+type Band = (usize, MapType);
+
+// All built-in policies fit inline. Only a second distinct threshold needs a Vec.
+#[derive(Clone)]
+enum Bands {
+    Inline(Option<Band>),
+    Heap(Vec<Band>),
+}
+
+impl Bands {
+    fn as_slice(&self) -> &[Band] {
+        match self {
+            Self::Inline(band) => band.as_slice(),
+            Self::Heap(bands) => bands,
+        }
+    }
+}
+
+impl fmt::Debug for Bands {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_slice().fmt(f)
+    }
 }
 
 impl Policy {
     /// Empty policy — no bands. Add at least one band (covering capacity 0)
     /// via [`Self::band`] before passing to [`OptiMap::with_policy`].
     pub fn new() -> Self {
-        Self { bands: Vec::new() }
+        Self {
+            bands: Bands::Inline(None),
+        }
     }
 
     /// Single-band policy — fixed backend for any capacity.
     pub fn pinned(backend: MapType) -> Self {
         Self {
-            bands: vec![(0, backend)],
+            bands: Bands::Inline(Some((0, backend))),
         }
     }
 
@@ -438,9 +463,20 @@ impl Policy {
     /// Bands are stored sorted by `min_capacity`; re-adding the same
     /// `min_capacity` overwrites that band's backend.
     pub fn band(mut self, min_capacity: usize, backend: MapType) -> Self {
-        match self.bands.binary_search_by_key(&min_capacity, |&(c, _)| c) {
-            Ok(i) => self.bands[i].1 = backend,
-            Err(i) => self.bands.insert(i, (min_capacity, backend)),
+        let band = (min_capacity, backend);
+        match &mut self.bands {
+            Bands::Inline(Some(old)) if old.0 != min_capacity => {
+                self.bands = Bands::Heap(if old.0 < min_capacity {
+                    vec![*old, band]
+                } else {
+                    vec![band, *old]
+                });
+            }
+            Bands::Inline(slot) => *slot = Some(band),
+            Bands::Heap(bands) => match bands.binary_search_by_key(&min_capacity, |&(c, _)| c) {
+                Ok(i) => bands[i] = band,
+                Err(i) => bands.insert(i, band),
+            },
         }
         self
     }
@@ -450,8 +486,9 @@ impl Policy {
     /// `capacity` (or is empty), returns [`MapType::Splitsies`] as a safe
     /// default.
     pub fn backend_for(&self, capacity: usize) -> MapType {
-        let eligible = self.bands.partition_point(|&(c, _)| c <= capacity);
-        self.bands[..eligible]
+        let bands = self.bands.as_slice();
+        let eligible = bands.partition_point(|&(c, _)| c <= capacity);
+        bands[..eligible]
             .last()
             .map_or(MapType::Splitsies, |&(_, backend)| backend)
     }
@@ -2018,6 +2055,51 @@ mod tests {
             .band(0, MapType::Ipo);
         assert_eq!(p.backend_for(0), MapType::Ipo);
         assert_eq!(p.backend_for(100), MapType::Ipo);
+    }
+
+    #[test]
+    fn policy_replaces_only_band_at_nonzero_threshold() {
+        let empty = Policy::new();
+        assert_eq!(format!("{empty:?}"), "Policy { bands: [] }");
+
+        let policy = empty.band(8, MapType::Ipo).band(8, MapType::Ufm);
+        assert_eq!(policy.backend_for(7), MapType::Splitsies);
+        assert_eq!(policy.backend_for(8), MapType::Ufm);
+        assert_eq!(format!("{policy:?}"), "Policy { bands: [(8, Ufm)] }");
+    }
+
+    #[test]
+    fn policy_adds_second_band_on_either_side() {
+        let single = Policy::new().band(8, MapType::Ipo);
+
+        let lower = single.clone().band(4, MapType::Ufm);
+        assert_eq!(lower.backend_for(3), MapType::Splitsies);
+        assert_eq!(lower.backend_for(4), MapType::Ufm);
+        assert_eq!(lower.backend_for(7), MapType::Ufm);
+        assert_eq!(lower.backend_for(8), MapType::Ipo);
+
+        let higher = single.band(16, MapType::Tomb);
+        assert_eq!(higher.backend_for(7), MapType::Splitsies);
+        assert_eq!(higher.backend_for(8), MapType::Ipo);
+        assert_eq!(higher.backend_for(15), MapType::Ipo);
+        assert_eq!(higher.backend_for(16), MapType::Tomb);
+    }
+
+    #[test]
+    fn policy_replacing_band_in_clone_preserves_original() {
+        let original = Policy::new().band(16, MapType::Tomb).band(8, MapType::Ipo);
+        let changed = original.clone().band(16, MapType::Ufm);
+
+        assert_eq!(original.backend_for(16), MapType::Tomb);
+        assert_eq!(changed.backend_for(16), MapType::Ufm);
+        assert_eq!(
+            format!("{original:?}"),
+            "Policy { bands: [(8, Ipo), (16, Tomb)] }"
+        );
+        assert_eq!(
+            format!("{changed:?}"),
+            "Policy { bands: [(8, Ipo), (16, Ufm)] }"
+        );
     }
 
     #[test]
