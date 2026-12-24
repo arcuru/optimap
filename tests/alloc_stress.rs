@@ -131,6 +131,23 @@ fn assert_no_leak<T>(label: &str, f: impl FnOnce() -> T) -> T {
     result
 }
 
+#[test]
+fn small_policies_retain_no_allocations() {
+    use optimap::{Hint, MapType, Policy};
+
+    // Keep both values live through the second snapshot, before either drops.
+    let check = |make: fn() -> Policy| {
+        assert_no_leak("policy and clone", || {
+            let policy = make();
+            (policy.clone(), policy)
+        });
+    };
+    check(Policy::new);
+    check(Policy::auto);
+    check(|| Policy::for_hint(Hint::Sorted));
+    check(|| Policy::new().band(8, MapType::Ipo).band(8, MapType::Ufm));
+}
+
 // ── Shared exercise bodies ─────────────────────────────────────────────────
 
 trait Cap: Default {
