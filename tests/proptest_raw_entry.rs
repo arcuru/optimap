@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
+use optimap::matrix_types::HighTag128_TombMap;
 use optimap::raw_entry::RawEntryMut;
 use optimap::{Gaps, IPO64, InPlaceOverflow, SoaMap, Splitsies, UnorderedFlatMap};
 use proptest::prelude::*;
@@ -138,6 +139,7 @@ macro_rules! differential_fn {
 differential_fn!(ufm_run, UnorderedFlatMap<u16, u16>);
 differential_fn!(splitsies_run, Splitsies<u16, u16>);
 differential_fn!(ipo_run, InPlaceOverflow<u16, u16>);
+differential_fn!(tomb_run, HighTag128_TombMap<u16, u16>);
 differential_fn!(ipo64_run, IPO64<u16, u16>);
 differential_fn!(gaps_run, Gaps<u16, u16>);
 differential_fn!(soa_run, SoaMap<u16, u16>);
@@ -161,6 +163,11 @@ proptest! {
     }
 
     #[test]
+    fn tomb_raw_entry_vs_std(ops in proptest::collection::vec(op_strategy(), 0..400)) {
+        tomb_run(&ops);
+    }
+
+    #[test]
     fn ipo64_raw_entry_vs_std(ops in proptest::collection::vec(op_strategy(), 0..400)) {
         ipo64_run(&ops);
     }
@@ -174,4 +181,61 @@ proptest! {
     fn soa_raw_entry_vs_std(ops in proptest::collection::vec(op_strategy(), 0..400)) {
         soa_run(&ops);
     }
+}
+
+#[test]
+fn tomb_prehashed_entries_survive_churn_and_growth() {
+    let mut test = HighTag128_TombMap::<u16, u16>::new();
+    let mut reference = HashMap::new();
+    for key in 0..32 {
+        assert_eq!(test.insert(key, key), reference.insert(key, key));
+    }
+
+    let key = 0;
+    let hash = test.hasher().hash_one(key);
+    let RawEntryMut::Occupied(entry) = test.raw_entry_mut().from_key_hashed_nocheck(hash, &key)
+    else {
+        panic!("prehashed lookup must find the key to remove");
+    };
+    assert_eq!(Some(entry.remove_entry()), reference.remove_entry(&key));
+    assert_eq!(test.len(), reference.len());
+    assert_eq!(
+        test.raw_entry().from_key_hashed_nocheck(hash, &key),
+        reference.get_key_value(&key),
+        "removed key must miss"
+    );
+
+    let RawEntryMut::Vacant(entry) = test.raw_entry_mut().from_key_hashed_nocheck(hash, &key)
+    else {
+        panic!("removed key must be vacant before reinsertion");
+    };
+    entry.insert_hashed_nocheck(hash, key, 1000);
+    reference.insert(key, 1000);
+
+    let before_growth = test.capacity();
+    for key in 32..256 {
+        assert_eq!(test.insert(key, key), reference.insert(key, key));
+    }
+    assert!(test.capacity() > before_growth, "fixture must grow");
+
+    // Reuse the hash captured before removal and growth, and include a miss at 256.
+    for query in 0..=256 {
+        let query_hash = if query == key {
+            hash
+        } else {
+            test.hasher().hash_one(query)
+        };
+        assert_eq!(
+            test.raw_entry().from_key_hashed_nocheck(query_hash, &query),
+            reference.get_key_value(&query),
+            "prehashed lookup after growth for key {query}"
+        );
+    }
+    assert_eq!(test.len(), reference.len());
+    assert_eq!(
+        test.iter()
+            .map(|(&k, &v)| (k, v))
+            .collect::<HashMap<_, _>>(),
+        reference
+    );
 }
