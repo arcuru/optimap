@@ -319,7 +319,11 @@ impl<K, V> RawBTree<K, V> {
     /// empty leaves (which can be left behind by an in-place op like a
     /// partial `retain`). Returns None when no non-empty leaf exists.
     pub(crate) fn first_nonempty_leaf(&self) -> Option<NodeIdx> {
-        let mut idx = self.first_leaf;
+        self.nonempty_leaf_from(self.first_leaf)
+    }
+
+    /// Walk forward from a linked leaf index or `NO_NODE`.
+    fn nonempty_leaf_from(&self, mut idx: NodeIdx) -> Option<NodeIdx> {
         while idx != NO_NODE {
             let n = self.arena.node_ptr(idx);
             let h = unsafe { NodeLayout::<K, V>::header(n) };
@@ -682,17 +686,9 @@ impl<K: Ord, V> RawBTree<K, V> {
             return Some((node_idx, pos));
         }
 
-        // All keys in this leaf are less — check next leaf
+        // No candidate here; skip any empty successor leaves left by retain.
         let next = unsafe { NodeLayout::<K, V>::leaf_next_ptr(node).read() };
-        if next != NO_NODE {
-            let next_node = self.arena.node_ptr(next);
-            let next_header = unsafe { NodeLayout::<K, V>::header(next_node) };
-            if next_header.len > 0 {
-                return Some((next, 0));
-            }
-        }
-
-        None
+        self.nonempty_leaf_from(next).map(|leaf| (leaf, 0))
     }
 
     /// Same as `search_for_insert` but does not record the descent path.
