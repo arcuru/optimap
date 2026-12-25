@@ -69,3 +69,69 @@ fn flat_btree_borrowed_range_split_and_append() {
 fn std_btree_borrowed_range_split_and_append() {
     test_borrowed_range_split_and_append::<BTreeMap<String, i32>>();
 }
+
+#[test]
+fn flat_btree_split_and_append_after_sparse_retain() {
+    const END: u64 = 1_200;
+    const GAP_KEY: u64 = 360;
+
+    let assert_matches =
+        |actual: &FlatBTree<u64, u64>, expected: &BTreeMap<u64, u64>, pivot, stage| {
+            assert_eq!(actual.len(), expected.len(), "pivot {pivot}: {stage} len");
+            assert!(
+                actual.iter().eq(expected.iter()),
+                "pivot {pivot}: {stage} ordered contents"
+            );
+            assert_eq!(
+                actual.first_key_value(),
+                expected.first_key_value(),
+                "pivot {pivot}: {stage} first"
+            );
+            assert_eq!(
+                actual.last_key_value(),
+                expected.last_key_value(),
+                "pivot {pivot}: {stage} last"
+            );
+            for key in 0..END {
+                assert_eq!(
+                    actual.get(&key),
+                    expected.get(&key),
+                    "pivot {pivot}: {stage} lookup {key}"
+                );
+            }
+        };
+
+    for pivot in [
+        75, 150, 209, 210, GAP_KEY, 539, 540, 600, 800, 990, 1049, 1050, 1125,
+    ] {
+        // Bulk loading 1,200 u64 pairs packs 80 leaves under multiple internal
+        // nodes. Retain keeps three islands, emptying entire runs at both ends
+        // and across internal-node boundaries.
+        let pairs = (0..END).map(|key| (key, key * 7 + 1));
+        let mut left = FlatBTree::from_sorted_iter(pairs.clone());
+        let mut expected_left: BTreeMap<_, _> = pairs.collect();
+        let keep = |key: &u64, _: &mut u64| {
+            (150..210).contains(key) || (540..600).contains(key) || (990..1050).contains(key)
+        };
+        left.retain(keep);
+        expected_left.retain(keep);
+        assert_matches(&left, &expected_left, pivot, "after retain");
+
+        let mut right = left.split_off(&pivot);
+        let mut expected_right = expected_left.split_off(&pivot);
+        assert_matches(&left, &expected_left, pivot, "split left");
+        assert_matches(&right, &expected_right, pivot, "split right");
+
+        left.append(&mut right);
+        expected_left.append(&mut expected_right);
+        assert_matches(&left, &expected_left, pivot, "rejoined");
+        assert!(right.is_empty(), "pivot {pivot}: append donor not empty");
+
+        assert_eq!(
+            left.insert(GAP_KEY, END * 7 + 1),
+            expected_left.insert(GAP_KEY, END * 7 + 1),
+            "pivot {pivot}: gap insert"
+        );
+        assert_matches(&left, &expected_left, pivot, "after gap insert");
+    }
+}
