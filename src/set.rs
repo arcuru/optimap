@@ -69,7 +69,7 @@ impl<T, S> UnorderedFlatSet<T, S> {
     /// Returns the number of elements the set can hold without rehashing.
     #[inline]
     pub fn capacity(&self) -> usize {
-        self.table.capacity()
+        self.table.max_load
     }
 
     /// Returns a reference to the set's hasher.
@@ -240,10 +240,9 @@ where
             return;
         }
         if needed > self.table.max_load {
-            let new_groups = RawTable::<T, ()>::groups_for_capacity(needed);
-            if new_groups > self.table.num_groups() {
-                self.table.rehash_with(new_groups, &self.hash_builder);
-            }
+            let groups =
+                RawTable::<T, ()>::groups_for_capacity(needed).max(self.table.num_groups());
+            self.table.rehash_with(groups, &self.hash_builder);
         }
     }
 

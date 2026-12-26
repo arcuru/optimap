@@ -93,7 +93,7 @@ impl<K, V, T: TombstoneTag> RawTable<K, V, T> {
     }
 
     #[inline(always)]
-    pub fn capacity(&self) -> usize {
+    pub(crate) fn slot_count(&self) -> usize {
         if self.is_allocated() {
             self.num_groups() * 64
         } else {
@@ -862,11 +862,7 @@ impl<K, V, T: TombstoneTag> RawTableApi<K, V> for RawTable<K, V, T> {
 
     #[inline(always)]
     fn capacity(&self) -> usize {
-        if self.is_allocated() {
-            self.num_groups() * GROUP_SIZE
-        } else {
-            0
-        }
+        self.len + self.growth_left
     }
 
     #[inline(always)]
@@ -1033,12 +1029,10 @@ impl<K, V, T: TombstoneTag> RawTableApi<K, V> for RawTable<K, V, T> {
             }
             return;
         }
-        let cap = self.num_groups() * GROUP_SIZE;
-        if needed > max_load_for_capacity(cap) {
-            let new_groups = Self::groups_for_capacity(needed);
-            if new_groups > self.num_groups() {
-                self.rehash_with(new_groups, hb);
-            }
+        if additional > self.growth_left {
+            // Tombstones can exhaust the budget without requiring more groups.
+            let groups = Self::groups_for_capacity(needed).max(self.num_groups());
+            self.rehash_with(groups, hb);
         }
     }
 

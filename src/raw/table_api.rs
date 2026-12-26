@@ -45,6 +45,8 @@ pub trait RawTableApi<K, V>: Sized {
         self.len() == 0
     }
 
+    /// Total elements guaranteed to fit without rehashing, including `len()`.
+    /// This is the map-facing budget, not the number of physical slots.
     fn capacity(&self) -> usize;
     fn is_allocated(&self) -> bool;
     fn num_groups(&self) -> usize;

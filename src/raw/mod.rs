@@ -129,7 +129,8 @@ impl<K, V> RawTable<K, V> {
     /// Whether the table has a real allocation (not the empty sentinel).
     #[inline(always)]
     pub(crate) fn is_allocated(&self) -> bool {
-        self.max_load > 0
+        // Overflow penalties can consume the entire budget on the last removal.
+        !ptr::eq(self.metadata, EMPTY_SENTINEL.0.as_ptr())
     }
 
     pub(crate) fn groups_for_capacity(capacity: usize) -> usize {
