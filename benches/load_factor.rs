@@ -1,11 +1,10 @@
 //! Load-factor sweep benchmarks.
 //!
-//! Tests lookup hit, miss, insert, and mixed performance across
-//! a range of load factors from ~45% to ~87%.
+//! Tests hit, miss, and mixed performance across nominal loads from 45% to 85%.
 //!
-//! Methodology: allocate a table with a fixed number of groups,
-//! fill it to a target load factor, then benchmark operations.
-//! This isolates load factor from table size effects.
+//! Each backend gets the same capacity request and starting key count.
+//! Percentage labels describe the 15-slot reference geometry; physical
+//! occupancy can differ by backend.
 
 mod bench_helpers;
 
@@ -18,16 +17,9 @@ use optimap::{InPlaceOverflow, Map, Splitsies, UnorderedFlatMap};
 // ── Load factor helpers ─────────────────────────────────────────────────────
 
 fn compute_load_info(capacity: usize, load_pct: usize) -> (usize, f64) {
-    let min_slots = (capacity * 8).div_ceil(7);
-    let min_groups = min_slots.div_ceil(15);
-    let mut num_groups = 1;
-    while num_groups < min_groups {
-        num_groups *= 2;
-    }
-    let total_slots = num_groups * 15;
-    let num_entries = total_slots * load_pct / 100;
-    let actual_lf = num_entries as f64 / total_slots as f64 * 100.0;
-    (num_entries, actual_lf)
+    let (num_entries, reference_slots) = entries_and_reference_slots(capacity, load_pct);
+    let nominal_lf = num_entries as f64 / reference_slots as f64 * 100.0;
+    (num_entries, nominal_lf)
 }
 
 /// Generic helper: benchmark lookup hit at a specific load level with label.
@@ -129,9 +121,9 @@ fn bench_lookup_hit_by_load(c: &mut Criterion) {
     let ops = 100_000u64;
 
     for load_pct in [45, 55, 65, 75, 85] {
-        let (num_entries, actual_lf) = compute_load_info(capacity, load_pct);
+        let (num_entries, nominal_lf) = compute_load_info(capacity, load_pct);
         group.throughput(Throughput::Elements(ops));
-        let label = format!("{:.0}pct", actual_lf);
+        let label = format!("{:.0}pct", nominal_lf);
 
         bench_lf_hit_for::<UnorderedFlatMap<u64, u64>>(
             &mut group,
@@ -203,9 +195,9 @@ fn bench_lookup_miss_by_load(c: &mut Criterion) {
     let miss_keys: Vec<u64> = (0..ops as usize).map(|_| miss_rng.next_u64()).collect();
 
     for load_pct in [45, 55, 65, 75, 85] {
-        let (num_entries, actual_lf) = compute_load_info(capacity, load_pct);
+        let (num_entries, nominal_lf) = compute_load_info(capacity, load_pct);
         group.throughput(Throughput::Elements(ops));
-        let label = format!("{:.0}pct", actual_lf);
+        let label = format!("{:.0}pct", nominal_lf);
 
         bench_lf_miss_for::<UnorderedFlatMap<u64, u64>>(
             &mut group,
@@ -274,9 +266,9 @@ fn bench_mixed_by_load(c: &mut Criterion) {
     let ops = 100_000u64;
 
     for load_pct in [45, 55, 65, 75, 85] {
-        let (num_entries, actual_lf) = compute_load_info(capacity, load_pct);
+        let (num_entries, nominal_lf) = compute_load_info(capacity, load_pct);
         group.throughput(Throughput::Elements(ops));
-        let label = format!("{:.0}pct", actual_lf);
+        let label = format!("{:.0}pct", nominal_lf);
 
         // Build keys for this load level to generate op sequence
         let (_, ours_keys) =
@@ -368,9 +360,9 @@ fn bench_load_factor_1m(c: &mut Criterion) {
     let ops = 500_000u64;
 
     for load_pct in [45, 65, 85] {
-        let (num_entries, actual_lf) = compute_load_info(capacity, load_pct);
+        let (num_entries, nominal_lf) = compute_load_info(capacity, load_pct);
         group.throughput(Throughput::Elements(ops));
-        let label = format!("{:.0}pct", actual_lf);
+        let label = format!("{:.0}pct", nominal_lf);
 
         let mut miss_rng = Sfc64::new(9999);
         let miss_keys: Vec<u64> = (0..ops as usize).map(|_| miss_rng.next_u64()).collect();

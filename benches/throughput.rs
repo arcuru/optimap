@@ -11,20 +11,7 @@ use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use optimap::matrix_types::*;
 use optimap::{Gaps, IPO64, InPlaceOverflow, Splitsies, UnorderedFlatMap};
 
-// ── Table geometry ──────────────────────────────────────────────────────────
-
-const GROUP_SIZE: usize = 15;
-
-fn entries_for_load(capacity: usize, load_pct: usize) -> usize {
-    let min_slots = (capacity * 8).div_ceil(7);
-    let min_groups = min_slots.div_ceil(GROUP_SIZE);
-    let mut num_groups = 1;
-    while num_groups < min_groups {
-        num_groups *= 2;
-    }
-    let total_slots = num_groups * GROUP_SIZE;
-    total_slots * load_pct / 100
-}
+// ── Capacity requests and nominal load ───────────────────────────────────────
 
 const MEDIUM_CAPACITY: usize = 13_440;
 const LARGE_CAPACITY: usize = 107_520;

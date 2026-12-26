@@ -3,27 +3,27 @@
 ## Design Principles
 
 1. **No allocation conflation**: Throughput benchmarks use pre-allocated, page-faulted tables. `clear()` + re-insert between iterations. Construction benchmarks intentionally include allocation overhead.
-2. **Controlled load factors**: Fixed table geometry, filled to target percentage. Default: 70%. Fixed-N benchmarks land at arbitrary load factors and are unreliable for miss comparisons.
+2. **Shared key counts**: Load-controlled cases size the input against a common reference geometry, at 70% nominal load by default. This holds key count constant across backends, not physical occupancy. Check occupancy before attributing miss differences to load.
 3. **Multiple key distributions**: Random, sequential, byte-swapped. Not just random u64.
 4. **Multiple value sizes**: 8B, 64B, 128B, 256B.
 5. **hashbrown-only comparison**: std::HashMap and indexmap are not relevant competitors.
 
 ## Table Sizes
 
-Two standard sizes, chosen for cache hierarchy alignment:
+Two standard reference sizes, chosen for cache hierarchy alignment. The table describes the 15-slot reference geometry, not the allocation of every backend:
 
 | Size   |   Slots | Groups |        Metadata |  Buckets (u64/u64) |
 | ------ | ------: | -----: | --------------: | -----------------: |
 | Medium |  15,360 |  1,024 |  16KB (fits L1) |    240KB (fits L2) |
 | Large  | 122,880 |  8,192 | 128KB (fits L2) | 1.9MB (exceeds L2) |
 
-At 70% load: medium = ~10,752 entries, large = ~86,016 entries.
+At 70% nominal load: medium = 10,752 entries, large = 86,016 entries.
 
 ## Benchmark Suite
 
 ```text
 benches/
-  throughput.rs      — Core single-operation throughput (pre-allocated, controlled LF)
+  throughput.rs      — Core single-operation throughput (pre-allocated, nominal LF)
   construction.rs    — Allocation, growth, clone, drop costs
   distributions.rs   — Key distribution and value size sensitivity
   workloads.rs       — Realistic mixed-operation scenarios
@@ -93,7 +93,7 @@ Includes allocation overhead. Measures costs that happen once per table lifetime
 
 ### distributions.rs
 
-All pre-allocated at 70% load. Tests key distribution and value size sensitivity.
+Pre-allocated at 70% nominal load. Tests key distribution and value size sensitivity.
 
 ### workloads.rs
 
@@ -133,12 +133,11 @@ All benchmarks use SFC64 RNG with checksummed outputs (Ankerl methodology).
 
 ## Load Factor Sensitivity
 
-Our table uses 15-slot groups. With power-of-two group counts, the actual load factor at any given size depends on where we sit between rehashes:
+`load_factor.rs` uses a fixed capacity request at each scale and varies the starting key count. It rounds up to a power-of-two group count using a reference table with 15 slots per group and a 7/8 fill limit. The target percentage of those reference slots gives the key count, rounded down. Labels report that count as a rounded percentage of reference slots, not the effective occupancy of each backend.
 
-- Right after a rehash (capacity doubles): ~44% load
-- Right before next rehash: ~87.5% load
+For example, a request for 100,000 entries at `85pct` yields 104,448 keys. That fills 85% of UFM's 122,880 slots but about 79.69% of Splitsies' 131,072 slots (16 slots per group).
 
-The load_factor.rs benchmark isolates this variable by pre-allocating a fixed capacity and filling to controlled percentages. Key finding:
+Historical findings (percentages are nominal):
 
 - **Hit performance is flat** across load factors for both implementations
 - **Miss crossover** at ~70-75% load (100K scale) and ~45% load (1M scale)

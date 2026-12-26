@@ -354,19 +354,22 @@ pub fn make_miss_keys(n: usize) -> Vec<u64> {
     make_random_keys(n, 9999)
 }
 
-// ── Table geometry (GROUP_SIZE=15 designs: UFM, Splitsies, Gaps) ────────────
+// ── Reference table geometry ───────────────────────────────────────────────
 
-pub const GROUP_SIZE: usize = 15;
+const REFERENCE_GROUP_SLOTS: usize = 15;
 
+/// Return the shared key count at a nominal load, not a backend's actual occupancy.
 pub fn entries_for_load(capacity: usize, load_pct: usize) -> usize {
+    entries_and_reference_slots(capacity, load_pct).0
+}
+
+/// Size a UFM-style reference table with power-of-two groups and a 7/8 fill limit.
+/// Return the key count and reference slot count for that capacity request.
+pub fn entries_and_reference_slots(capacity: usize, load_pct: usize) -> (usize, usize) {
     let min_slots = (capacity * 8).div_ceil(7);
-    let min_groups = min_slots.div_ceil(GROUP_SIZE);
-    let mut num_groups = 1;
-    while num_groups < min_groups {
-        num_groups *= 2;
-    }
-    let total_slots = num_groups * GROUP_SIZE;
-    total_slots * load_pct / 100
+    let min_groups = min_slots.div_ceil(REFERENCE_GROUP_SLOTS);
+    let reference_slots = min_groups.next_power_of_two() * REFERENCE_GROUP_SLOTS;
+    (reference_slots * load_pct / 100, reference_slots)
 }
 
 // ── Generic benchmark functions ─────────────────────────────────────────────
@@ -524,7 +527,7 @@ pub fn bench_clone_for<M: Map<u64, u64> + Clone>(
     });
 }
 
-/// Build a map at a specific load level, returning (map, keys).
+/// Build a map with the given capacity request and key count, returning (map, keys).
 pub fn build_map_at_load<M: Map<u64, u64>>(
     target_capacity: usize,
     num_entries: usize,
