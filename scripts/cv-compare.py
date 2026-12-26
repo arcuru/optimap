@@ -10,13 +10,15 @@ Usage:
 
 CV = stddev / mean, expressed as a percentage. Lower = steadier.
 peak/floor = max(ns_per_op) / min(ns_per_op) inside the band. Lower = flatter sawtooth.
+Two-file deltas require matching in-band sizes and sample counts at each size.
+A matching grid does not establish same-session conditions or statistical significance.
 """
 
 import argparse
 import csv
 import math
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 
 def load(path):
@@ -31,13 +33,22 @@ def load(path):
     return rows
 
 
-def cv_table(rows, op, min_n, max_n):
+def select_band(rows, op, min_n, max_n):
+    """Return nonempty in-band samples per design for the selected operation."""
+    bands = defaultdict(list)
+    for (operation, design), pts in rows.items():
+        if operation == op:
+            for n, ns in pts:
+                if min_n <= n <= max_n:
+                    bands[design].append((n, ns))
+    return bands
+
+
+def cv_table(bands):
     """Compute (design -> (n_samples, mean, cv_pct, peak_floor)) inside band."""
     out = {}
-    for (o, design), pts in rows.items():
-        if o != op:
-            continue
-        band = [ns for n, ns in pts if min_n <= n <= max_n]
+    for design, pts in bands.items():
+        band = [ns for _, ns in pts]
         if len(band) < 2:
             continue
         mean = sum(band) / len(band)
@@ -60,7 +71,26 @@ def format_table(label, table, sort_by_cv=True):
         print(f"  {design:<22} {n:>4} {mean:>10.2f} {cv:>6.1f}% {pf:>10.2f}x")
 
 
-def format_delta(label, base, expt):
+def mismatched_grids(op, base, expt):
+    """Report and return shared designs with unequal in-band sample grids."""
+    mismatched = set()
+    for design in sorted(base.keys() & expt.keys()):
+        bc = Counter(n for n, _ in base[design])
+        ec = Counter(n for n, _ in expt[design])
+        if bc == ec:
+            continue
+        mismatched.add(design)
+        n = min(n for n in bc.keys() | ec.keys() if bc[n] != ec[n])
+        print(
+            f"  {op}/{design}: delta withheld; in-band sampled sizes or counts differ "
+            f"(N={n:,}: baseline={bc[n]}, experiment={ec[n]}). "
+            "Use sweeps with the same sizes and sample counts within the band.",
+            file=sys.stderr,
+        )
+    return mismatched
+
+
+def format_delta(label, base, expt, mismatched):
     print(f"\n  {label}  (negative Δ = experiment is steadier/faster)")
     print(
         f"  {'design':<22} "
@@ -83,18 +113,18 @@ def format_delta(label, base, expt):
         + " "
         + "-" * 7
     )
-    designs = sorted(set(base) & set(expt), key=lambda d: base[d][2])
+    designs = sorted((base.keys() & expt.keys()) - mismatched, key=lambda d: base[d][2])
     for d in designs:
-        nb, mb, cb, _ = base[d]
-        ne, me, ce, _ = expt[d]
+        _, mb, cb, _ = base[d]
+        _, me, ce, _ = expt[d]
         dmean = (me - mb) / mb * 100.0
         dcv = ce - cb
         print(
             f"  {d:<22} {mb:>9.2f} {me:>9.2f} {dmean:>+7.1f}%  "
             f"{cb:>5.1f}% {ce:>5.1f}% {dcv:>+6.1f}pp"
         )
-    only_base = sorted(set(base) - set(expt))
-    only_expt = sorted(set(expt) - set(base))
+    only_base = sorted(base.keys() - expt.keys() - mismatched)
+    only_expt = sorted(expt.keys() - base.keys() - mismatched)
     if only_base:
         print(f"  (only in baseline: {', '.join(only_base)})")
     if only_expt:
@@ -121,9 +151,16 @@ def main():
     base = load(args.csv1)
     expt = load(args.csv2) if args.csv2 else None
 
+    status = 0
     for op in ops:
         print(f"\n══ operation = {op} ══")
-        bt = cv_table(base, op, args.min_n, args.max_n)
+        base_band = select_band(base, op, args.min_n, args.max_n)
+        if expt is not None:
+            expt_band = select_band(expt, op, args.min_n, args.max_n)
+            mismatched = mismatched_grids(op, base_band, expt_band)
+            if mismatched:
+                status = 1
+        bt = cv_table(base_band)
         if not bt:
             print(f"  (no data for {op} in band)")
             continue
@@ -131,11 +168,11 @@ def main():
             format_table(f"CSV: {args.csv1}", bt)
         else:
             format_table(f"BASELINE: {args.csv1}", bt)
-            et = cv_table(expt, op, args.min_n, args.max_n)
+            et = cv_table(expt_band)
             format_table(f"EXPERIMENT: {args.csv2}", et)
-            format_delta("DELTA", bt, et)
+            format_delta("DELTA", bt, et, mismatched)
 
-    return 0
+    return status
 
 
 if __name__ == "__main__":
