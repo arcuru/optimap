@@ -995,18 +995,31 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
     /// For `Auto` backends, this may transition to a different backend
     /// if the new capacity crosses a policy threshold.
     pub fn reserve(&mut self, additional: usize) {
-        let new_cap = self.len() + additional;
-        let desired = match &self.backend {
-            Backend::Auto(p) => Some(p.backend_for(new_cap)),
-            Backend::Pinned => None,
+        let needed = self
+            .len()
+            .checked_add(additional)
+            .expect("capacity overflow");
+        let Backend::Auto(policy) = &self.backend else {
+            return dispatch_mut!(self, reserve, additional);
         };
-        if let Some(d) = desired
-            && d != self.map_type()
-        {
-            self.transition_to(d, new_cap);
-            return;
+        let capacity = self.capacity();
+        let reserve_first = needed <= capacity;
+        if reserve_first {
+            // Reported capacity can include slots beyond the backend's load limit.
+            dispatch_mut!(self, reserve, additional);
+            if self.capacity() <= capacity {
+                return;
+            }
         }
-        dispatch_mut!(self, reserve, additional)
+
+        // Use the requested total, not the backend's rounded allocation, as
+        // before. Large requests can still migrate without growing twice.
+        let desired = policy.backend_for(needed);
+        if desired != self.map_type() {
+            self.transition_to(desired, needed);
+        } else if !reserve_first {
+            dispatch_mut!(self, reserve, additional);
+        }
     }
 
     /// Shrinks the capacity as much as possible.
@@ -1878,11 +1891,111 @@ mod tests {
         for i in 0..10u8 {
             map.insert(i, i);
         }
+        let capacity = map.capacity();
         map.reserve(10_000);
         assert_eq!(map.map_type(), MapType::Ipo);
+        assert!(map.capacity() > capacity);
         for i in 0..10u8 {
             assert_eq!(map.get(&i), Some(&i), "lost key {i} after transition");
         }
+    }
+
+    fn assert_sparse_reserve_keeps_backend(additional: usize) {
+        use std::collections::HashMap;
+
+        let policy = Policy::new()
+            .band(0, MapType::Splitsies)
+            .band(256, MapType::Tomb);
+        let pinned = OptiMap::with_type_and_capacity(MapType::Tomb, 512);
+        let map = OptiMap::with_policy_and_capacity(policy, 512);
+        for mut map in [pinned, map] {
+            let mut expected = HashMap::from([(10, 20)]);
+            assert_eq!(map.insert(10, 20), None);
+            expected.reserve(additional);
+            let capacity = map.capacity();
+            assert_eq!(map.map_type(), MapType::Tomb);
+            crate::Map::reserve(&mut map, additional);
+            assert_eq!(map.len(), expected.len());
+            assert_eq!(map.get(&10), expected.get(&10));
+            assert_eq!((map.map_type(), map.capacity()), (MapType::Tomb, capacity));
+
+            assert_eq!(map.insert(11, 21), expected.insert(11, 21));
+            assert_eq!(map.len(), expected.len());
+            assert_eq!(map.get(&10), expected.get(&10));
+            assert_eq!(map.get(&11), expected.get(&11));
+            assert_eq!((map.map_type(), map.capacity()), (MapType::Tomb, capacity));
+        }
+    }
+
+    #[test]
+    fn custom_policy_reserve_zero_keeps_sparse_backend() {
+        assert_sparse_reserve_keeps_backend(0);
+    }
+
+    #[test]
+    fn custom_policy_reserve_one_keeps_sparse_backend() {
+        assert_sparse_reserve_keeps_backend(1);
+    }
+
+    #[test]
+    fn custom_policy_reserve_uses_backend_load_limit() {
+        let capacity =
+            OptiMap::<usize, usize>::with_type_and_capacity(MapType::Tomb, 256).capacity();
+        let policy = Policy::new()
+            .band(0, MapType::Splitsies)
+            .band(256, MapType::Tomb)
+            .band(capacity + 1, MapType::Ipo);
+        let mut map = OptiMap::with_policy_and_capacity(policy, 256);
+        for key in 0..capacity / 2 {
+            map.insert(key, key + 1);
+        }
+        assert_eq!(map.capacity(), capacity);
+        // Filling every physical slot would exceed the Tomb load limit.
+        map.reserve(capacity - map.len());
+        assert!(map.capacity() > capacity);
+        // The rounded allocation crossed the upper band, but the request did not.
+        assert_eq!(map.map_type(), MapType::Tomb);
+        assert_eq!(map.len(), capacity / 2);
+        for key in 0..map.len() {
+            assert_eq!(map.get(&key), Some(&(key + 1)));
+        }
+    }
+
+    #[test]
+    fn custom_policy_reserve_crosses_band_at_physical_capacity() {
+        let capacity = OptiMap::<usize, usize>::with_type_and_capacity(MapType::Tomb, 8).capacity();
+        assert!(capacity > 8);
+        let policy = Policy::new()
+            .band(0, MapType::Tomb)
+            .band(capacity, MapType::Ipo);
+        let mut map = OptiMap::with_policy_and_capacity(policy, 8);
+        map.insert(10, 20);
+        assert_eq!((map.map_type(), map.capacity()), (MapType::Tomb, capacity));
+        map.reserve(1);
+        assert_eq!((map.map_type(), map.capacity()), (MapType::Tomb, capacity));
+
+        map.reserve(capacity - map.len());
+        assert_eq!(map.map_type(), MapType::Ipo);
+        assert!(map.capacity() > capacity);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get(&10), Some(&20));
+    }
+
+    #[test]
+    fn custom_policy_reserve_rejects_size_overflow() {
+        let policy = Policy::new()
+            .band(0, MapType::Splitsies)
+            .band(256, MapType::Tomb);
+        let mut map = OptiMap::with_policy_and_capacity(policy, 512);
+        map.insert(10, 20);
+        let capacity = map.capacity();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            map.reserve(usize::MAX);
+        }));
+        assert!(result.is_err(), "reserve accepted an overflowing total");
+        assert_eq!((map.map_type(), map.capacity()), (MapType::Tomb, capacity));
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get(&10), Some(&20));
     }
 
     #[test]
