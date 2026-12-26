@@ -82,6 +82,8 @@ impl<K, V, S, R: RawTableApi<K, V>> GenericMap<K, V, S, R> {
         self.table.is_empty()
     }
 
+    /// Total elements guaranteed to fit without rehashing. Deletions can
+    /// reduce this number even when the allocation stays the same size.
     #[inline]
     pub fn capacity(&self) -> usize {
         self.table.capacity()

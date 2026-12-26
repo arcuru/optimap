@@ -74,6 +74,15 @@ pub struct RawTable<K, V, L: GroupLayout, S: KvStorage<K, V> = AoS> {
 }
 
 impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTable<K, V, L, S> {
+    #[inline(always)]
+    pub(crate) fn slot_count(&self) -> usize {
+        if self.is_allocated() {
+            self.num_groups() * L::GROUP_SIZE
+        } else {
+            0
+        }
+    }
+
     /// Map hash to group index. Reads the low bits (AND) or the high bits (shift)
     /// depending on the layout's `GROUP_INDEX_REGION`. The branch is eliminated at
     /// compile time (const, monomorphized).
@@ -186,7 +195,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTable<K, V, L, S> {
     }
 
     unsafe fn deallocate(&mut self) {
-        if self.max_load == 0 {
+        if !self.is_allocated() {
             return;
         }
         let layout = Self::combined_layout(self.mask + 1);
@@ -426,7 +435,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTable<K, V, L, S> {
     where
         K: Hash,
     {
-        let was_allocated = self.max_load > 0;
+        let was_allocated = self.is_allocated();
         let old_num_groups = self.mask + 1;
         let old_ctrl = self.ctrl;
         let old_layout = if was_allocated {
@@ -468,7 +477,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTable<K, V, L, S> {
     }
 
     fn first_non_empty_mask(&self) -> <L::Grp as GroupOps>::Mask {
-        if self.max_load == 0 {
+        if !self.is_allocated() {
             <L::Grp as GroupOps>::empty_mask()
         } else {
             unsafe { L::Grp::match_non_empty(self.ctrl) }
@@ -522,7 +531,7 @@ impl<K: Hash + Eq, V, L: GroupLayout, S: KvStorage<K, V>> RawTable<K, V, L, S> {
     #[cold]
     #[inline(never)]
     fn grow_and_rehash<H: BuildHasher>(&mut self, hb: &H) {
-        let new_groups = if self.max_load == 0 {
+        let new_groups = if !self.is_allocated() {
             1
         } else {
             (self.mask + 1) * 2
@@ -570,16 +579,13 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTableApi<K, V> for RawTable<K,
 
     #[inline(always)]
     fn capacity(&self) -> usize {
-        if self.max_load > 0 {
-            (self.mask + 1) * L::GROUP_SIZE
-        } else {
-            0
-        }
+        self.max_load
     }
 
     #[inline(always)]
     fn is_allocated(&self) -> bool {
-        self.max_load > 0
+        // Overflow penalties can consume the entire budget on the last removal.
+        !ptr::eq(self.ctrl, EMPTY_SENTINEL.0.as_ptr())
     }
 
     #[inline(always)]
@@ -595,7 +601,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTableApi<K, V> for RawTable<K,
     }
 
     fn clear(&mut self) {
-        if self.max_load == 0 {
+        if !self.is_allocated() {
             return;
         }
         unsafe {
@@ -641,7 +647,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTableApi<K, V> for RawTable<K,
     where
         K: Hash + Eq,
     {
-        if self.max_load == 0 {
+        if !self.is_allocated() {
             self.allocate(1);
         }
 
@@ -733,7 +739,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTableApi<K, V> for RawTable<K,
         K: Hash,
     {
         if self.len >= self.max_load {
-            let new_groups = if self.max_load == 0 {
+            let new_groups = if !self.is_allocated() {
                 1
             } else {
                 (self.mask + 1) * 2
@@ -778,17 +784,16 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTableApi<K, V> for RawTable<K,
         K: Hash,
     {
         let needed = self.len.checked_add(additional).expect("capacity overflow");
-        if self.max_load == 0 {
+        if !self.is_allocated() {
             if additional > 0 {
                 self.allocate(Self::groups_for_capacity(needed));
             }
             return;
         }
         if needed > self.max_load {
-            let new_groups = Self::groups_for_capacity(needed);
-            if new_groups > self.mask + 1 {
-                self.rehash_with_impl(new_groups, hb);
-            }
+            // Rebuilding at the current size also clears overflow penalties.
+            let groups = Self::groups_for_capacity(needed).max(self.num_groups());
+            self.rehash_with_impl(groups, hb);
         }
     }
 
@@ -843,7 +848,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTableApi<K, V> for RawTable<K,
         K: Clone,
         V: Clone,
     {
-        if self.max_load == 0 {
+        if !self.is_allocated() {
             return Self::new();
         }
 
@@ -873,7 +878,7 @@ impl<K, V, L: GroupLayout, S: KvStorage<K, V>> RawTableApi<K, V> for RawTable<K,
 
 impl<K, V, L: GroupLayout, S: KvStorage<K, V>> Drop for RawTable<K, V, L, S> {
     fn drop(&mut self) {
-        if self.max_load == 0 {
+        if !self.is_allocated() {
             return;
         }
         if S::needs_drop() {
@@ -1891,7 +1896,7 @@ mod tests {
 
         let mut half: RawTable<u64, u64, HalfLoadLayout> = RawTable::with_capacity(16);
         let half_max = half.max_load;
-        let half_cap = half.capacity();
+        let half_cap = half.slot_count();
         // 50% of capacity
         assert_eq!(
             half_max,
@@ -1901,7 +1906,7 @@ mod tests {
 
         let mut high: RawTable<u64, u64, HighLoadLayout> = RawTable::with_capacity(16);
         let high_max = high.max_load;
-        let high_cap = high.capacity();
+        let high_cap = high.slot_count();
         // 15/16 of capacity
         assert_eq!(
             high_max,

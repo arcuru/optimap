@@ -390,10 +390,10 @@ pub enum Hint {
 /// given capacity, the active backend is the one whose `min_capacity` is
 /// the largest value ≤ the capacity.
 ///
-/// `OptiMap` re-evaluates the policy whenever the underlying table resizes
-/// (typically at power-of-2 boundaries), and transitions to a different
-/// backend if a different band now applies. Lookup is O(log n_bands) and
-/// runs only on grow — never on per-operation hot paths.
+/// Construction and growing `reserve` requests use the requested total.
+/// When insertion grows a hash table, the policy uses its new physical slot
+/// count, not [`OptiMap::capacity`]. Recovering insertion budget without
+/// changing the allocation size does not trigger a transition.
 ///
 /// # Default
 ///
@@ -635,7 +635,7 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
         Self::with_policy_and_capacity(policy, 0)
     }
 
-    /// Like [`Self::with_policy`] but pre-reserves `capacity` slots.
+    /// Like [`Self::with_policy`] but pre-reserves room for `capacity` elements.
     pub fn with_policy_and_capacity(policy: Policy, capacity: usize) -> Self {
         let map_type = policy.backend_for(capacity);
         let inner = build_inner(map_type, capacity);
@@ -865,7 +865,7 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
 
     #[inline]
     fn insert_auto(&mut self, key: K, value: V) -> Option<V> {
-        let cap_before = self.capacity();
+        let cap_before = self.policy_capacity();
         let result = dispatch_mut!(self, insert, key, value);
         // Overwrites (Some result) never grow; skip the post-check.
         if result.is_none() {
@@ -874,9 +874,23 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
         result
     }
 
+    // Keep insertion thresholds tied to allocated slots, independent of churn.
+    #[inline]
+    fn policy_capacity(&self) -> usize {
+        match &self.inner {
+            Inner::Ufm(m) => m.table.slot_count(),
+            Inner::Splitsies(m) => m.table.slot_count(),
+            Inner::Gaps(m) => m.table.slot_count(),
+            Inner::Ipo(m) => m.table.slot_count(),
+            Inner::Tomb(m) => m.table.slot_count(),
+            Inner::Ipo64(m) => m.table.slot_count(),
+            Inner::FlatBTree(m) => m.capacity(),
+        }
+    }
+
     #[inline]
     fn check_growth(&mut self, cap_before: usize) {
-        let cap_after = self.capacity();
+        let cap_after = self.policy_capacity();
         if cap_after != cap_before {
             self.maybe_transition_after_grow(cap_after);
         }
@@ -1002,12 +1016,12 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
         let Backend::Auto(policy) = &self.backend else {
             return dispatch_mut!(self, reserve, additional);
         };
-        let capacity = self.capacity();
+        let capacity = self.policy_capacity();
         let reserve_first = needed <= capacity;
         if reserve_first {
-            // Reported capacity can include slots beyond the backend's load limit.
+            // A request within the physical slots may need cleanup or growth.
             dispatch_mut!(self, reserve, additional);
-            if self.capacity() <= capacity {
+            if self.policy_capacity() <= capacity {
                 return;
             }
         }
@@ -1085,7 +1099,7 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
         if matches!(self.backend, Backend::Pinned) {
             return dispatch_mut!(self, try_insert, key, value);
         }
-        let cap_before = self.capacity();
+        let cap_before = self.policy_capacity();
         dispatch_mut!(self, try_insert, key, value)?;
         self.check_growth(cap_before);
         Ok(())
@@ -1940,7 +1954,7 @@ mod tests {
     #[test]
     fn custom_policy_reserve_uses_backend_load_limit() {
         let capacity =
-            OptiMap::<usize, usize>::with_type_and_capacity(MapType::Tomb, 256).capacity();
+            OptiMap::<usize, usize>::with_type_and_capacity(MapType::Tomb, 256).policy_capacity();
         let policy = Policy::new()
             .band(0, MapType::Splitsies)
             .band(256, MapType::Tomb)
@@ -1949,7 +1963,8 @@ mod tests {
         for key in 0..capacity / 2 {
             map.insert(key, key + 1);
         }
-        assert_eq!(map.capacity(), capacity);
+        assert_eq!(map.policy_capacity(), capacity);
+        assert!(map.capacity() < capacity);
         // Filling every physical slot would exceed the Tomb load limit.
         map.reserve(capacity - map.len());
         assert!(map.capacity() > capacity);
@@ -1963,16 +1978,23 @@ mod tests {
 
     #[test]
     fn custom_policy_reserve_crosses_band_at_physical_capacity() {
-        let capacity = OptiMap::<usize, usize>::with_type_and_capacity(MapType::Tomb, 8).capacity();
+        let capacity =
+            OptiMap::<usize, usize>::with_type_and_capacity(MapType::Tomb, 8).policy_capacity();
         assert!(capacity > 8);
         let policy = Policy::new()
             .band(0, MapType::Tomb)
             .band(capacity, MapType::Ipo);
         let mut map = OptiMap::with_policy_and_capacity(policy, 8);
         map.insert(10, 20);
-        assert_eq!((map.map_type(), map.capacity()), (MapType::Tomb, capacity));
+        assert_eq!(
+            (map.map_type(), map.policy_capacity()),
+            (MapType::Tomb, capacity)
+        );
         map.reserve(1);
-        assert_eq!((map.map_type(), map.capacity()), (MapType::Tomb, capacity));
+        assert_eq!(
+            (map.map_type(), map.policy_capacity()),
+            (MapType::Tomb, capacity)
+        );
 
         map.reserve(capacity - map.len());
         assert_eq!(map.map_type(), MapType::Ipo);
@@ -2016,6 +2038,37 @@ mod tests {
         );
         for i in 0..1_000u64 {
             assert_eq!(map.get(&i), Some(&i));
+        }
+    }
+
+    #[test]
+    fn insertion_uses_physical_slots_at_first_growth() {
+        let mut control = OptiMap::with_type_and_capacity(MapType::Splitsies, 1);
+        let limit = control.capacity();
+        for key in 0..=limit {
+            control.insert(key, key);
+        }
+        let threshold = control.policy_capacity();
+        assert!(control.capacity() < threshold);
+        let policy = Policy::new()
+            .band(0, MapType::Splitsies)
+            .band(threshold, MapType::Ipo);
+        let mut map = OptiMap::with_policy_and_capacity(policy, 1);
+        for key in 0..limit {
+            map.insert(key, key);
+        }
+        assert_eq!(map.map_type(), MapType::Splitsies);
+        let mut via_try = map.clone();
+        let mut via_entry = map.clone();
+        map.insert(limit, limit);
+        via_try.try_insert(limit, limit).unwrap();
+        via_entry.entry(limit).or_insert(limit);
+        for grown in [map, via_try, via_entry] {
+            assert_eq!(grown.map_type(), MapType::Ipo);
+            assert_eq!(grown.len(), limit + 1);
+            for key in 0..=limit {
+                assert_eq!(grown.get(&key), Some(&key));
+            }
         }
     }
 
