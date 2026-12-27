@@ -2468,16 +2468,20 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
     /// and both are non-empty. Copies `other`'s tree into `self.arena`,
     /// splices the leaf chain at `self.last_leaf`, and bridges the spines.
     ///
-    /// Returns `true` on success, `false` if the height delta isn't currently
-    /// supported (caller should fall back to drain). For now we support
-    /// `self.height >= other.height`. The asymmetric case (other taller than
-    /// self) is rare in practice and falls through to drain.
+    /// Returns `false` without mutation if the caller must drain and rebuild
+    /// because `other` is taller or either leaf at the join is empty.
     ///
     /// O(other_arena_nodes + log self.height). When other is significantly
     /// smaller than self, this avoids touching most of self's existing nodes.
     pub(crate) fn append_graft_disjoint(&mut self, other: &mut Self) -> bool {
         debug_assert!(!self.is_empty() && !other.is_empty());
-        if self.height < other.height {
+        // A partial retain can leave empty leaves at the join. On the left,
+        // their separators can exceed the new separator and misroute lookups.
+        // On the right, slot zero would have no live key to clone below.
+        if self.height < other.height
+            || self.last_nonempty_leaf() != Some(self.last_leaf)
+            || other.first_nonempty_leaf() != Some(other.first_leaf)
+        {
             return false;
         }
 

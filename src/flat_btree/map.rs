@@ -639,13 +639,12 @@ impl<K: Ord + Clone, V, S> FlatBTree<K, V, S> {
     ///
     /// On key collision, the value from `other` wins (matches `std::BTreeMap::append`).
     ///
-    /// Dispatches between three strategies based on a cheap O(1) disjointness
-    /// check on `self.last_key` vs `other.first_key`:
+    /// Dispatches based on the live keys at the ends of both trees:
     ///
     /// - **Disjoint adjacent** (`self.last < other.first`): tree-surgery graft
-    ///   via [`append_graft`]. O(other_arena_nodes + log self.height) — does
-    ///   NOT touch self's existing leaves at all. Falls back internally to
-    ///   [`append_drain`] when `self.height < other.height` (rare).
+    ///   via [`append_graft`] in O(other_arena_nodes + log self.height).
+    ///   Falls back to [`append_drain`] when `other`
+    ///   is taller or either leaf at the join is empty after `retain`.
     /// - **Reverse adjacent** (`other.last < self.first`): swap and graft
     ///   in the opposite direction.
     /// - **Overlapping**: drain both into sorted vectors, merge, bulk-load via
@@ -662,7 +661,6 @@ impl<K: Ord + Clone, V, S> FlatBTree<K, V, S> {
             return;
         }
 
-        // O(1) disjointness check via min/max keys.
         // SAFETY: both trees non-empty per the early-return above.
         let self_max = self.last_key_value().map(|(k, _)| k).unwrap();
         let other_min = other.first_key_value().map(|(k, _)| k).unwrap();
@@ -792,16 +790,14 @@ impl<K: Ord + Clone, V, S> FlatBTree<K, V, S> {
     }
 
     /// Tree-surgery graft: for the disjoint adjacent case
-    /// (`self.last_key < other.first_key`), avoid touching self's existing
-    /// leaves entirely. Other's nodes are byte-copied into self's arena and
+    /// (`self.last_key < other.first_key`), avoid rebuilding self's existing
+    /// leaves. Other's nodes are byte-copied into self's arena and
     /// the leaf chain is spliced; the spines are bridged with at most a
     /// single new internal node (equal heights) or by appending other's root
     /// as a new last child somewhere on self's right spine (self taller).
     ///
-    /// Falls back to [`append_drain`] when `self.height < other.height` —
-    /// supporting that direction is symmetric work but rare in practice
-    /// (other being taller means it has more entries than self, which is
-    /// unusual for an "append-into-self" call).
+    /// Falls back to [`append_drain`] when `other` is taller or either
+    /// leaf at the join is empty.
     ///
     /// **Precondition**: `self.last_key < other.first_key`.
     ///
@@ -820,7 +816,6 @@ impl<K: Ord + Clone, V, S> FlatBTree<K, V, S> {
             "append_graft requires self.last_key < other.first_key"
         );
         if !self.tree.append_graft_disjoint(&mut other.tree) {
-            // Height delta unsupported (self.height < other.height): fallback.
             self.append_drain(other);
         }
     }
