@@ -50,11 +50,11 @@ This captures what criterion benchmarks miss: rehash sawtooth, cache boundary tr
 
 ### Hash tag variant sweep
 
-`./scripts/sweep-hash-tag.sh` runs the sweep benchmark three times — once per `hash_tag` feature variant (`reduced-hash-asm`, `reduced-hash-128`, no features) — and merges results into a single CSV with suffixed design names (e.g. `UFM/asm`, `UFM/128`, `UFM/pure`). Generates per-operation per-design comparison PNGs.
+`./scripts/sweep-hash-tag.sh` runs the sweep benchmark three times — once per `hash_tag` feature variant (`reduced-hash-asm`, `reduced-hash-128`, no features) — and merges results into a single CSV with suffixed design names (e.g. `OvInline/asm`, `OvInline/128`, `OvInline/pure`). Plots include only variants present for each supported operation and design. `--plot-only` also accepts historical sweep labels without merging them with current labels.
 
 ```bash
 ./scripts/sweep-hash-tag.sh                     # full comparison
-./scripts/sweep-hash-tag.sh --design UFM        # UFM only
+./scripts/sweep-hash-tag.sh --design OvInline   # OvInline only
 ./scripts/sweep-hash-tag.sh --op lookup_hit     # one operation
 ```
 

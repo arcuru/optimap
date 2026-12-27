@@ -2,13 +2,13 @@
 # Sweep benchmark comparing all three hash_tag implementations.
 #
 # Runs the sweep benchmark three times (once per feature variant), suffixing
-# design names with the variant (e.g. "UFM/asm", "UFM/128", "UFM/default").
+# design names with the variant (e.g. "OvInline/asm", "OvInline/128", "OvInline/pure").
 # Merges results into a single CSV for plotting.
 #
 # Usage:
 #   ./scripts/sweep-hash-tag.sh                        # full run
 #   ./scripts/sweep-hash-tag.sh --max-n 1000000        # cap N range
-#   ./scripts/sweep-hash-tag.sh --design UFM           # one design only
+#   ./scripts/sweep-hash-tag.sh --design OvInline      # one design only
 #   ./scripts/sweep-hash-tag.sh --op lookup_hit        # one operation only
 #   ./scripts/sweep-hash-tag.sh --plot-only            # re-plot latest CSV
 
@@ -84,11 +84,3 @@ echo "Generating plots..."
 nix shell nixpkgs#gnuplot -c gnuplot \
     -e "csv='$CSV'; outdir='$RESULTS_DIR'" \
     "$SCRIPT_DIR/sweep-hash-tag-plot.gp"
-
-PNGS=$(ls "$RESULTS_DIR"/hash-tag-*.png 2>/dev/null | sort)
-if [[ -n "$PNGS" ]]; then
-    echo "Plots:"
-    echo "$PNGS" | while read -r f; do echo "  $f"; done
-else
-    echo "Warning: no plots generated"
-fi
