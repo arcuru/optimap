@@ -1420,6 +1420,10 @@ impl<K, V> ExactSizeIterator for IntoIter<K, V> {}
 
 impl<K, V> Drop for IntoIter<K, V> {
     fn drop(&mut self) {
+        // We own leaf cleanup, even if an element's destructor panics. Keep the
+        // root so RawBTree drops separator keys; that walk stops at leaf headers.
+        self.tree.first_leaf = NO_NODE;
+
         // Drop remaining unconsumed elements in the current leaf
         if self.current_leaf != NO_NODE {
             let node = self.tree.arena.node_ptr(self.current_leaf);
@@ -1458,12 +1462,6 @@ impl<K, V> Drop for IntoIter<K, V> {
                 leaf_idx = next;
             }
         }
-
-        // All leaf contents are now consumed/dropped. Clear tree state
-        // so RawBTree::drop doesn't try to drop them again.
-        self.tree.first_leaf = NO_NODE;
-        self.tree.root = NO_NODE;
-        // RawBTree::drop will still drop internal node keys and free the arena.
     }
 }
 
@@ -2620,6 +2618,62 @@ mod tests {
 
         assert_eq!(map.get(&1), Some(&"hello!".to_string()));
         assert_eq!(map.get(&2), Some(&"world!".to_string()));
+    }
+
+    fn check_into_iter_owners(n: usize, take: usize, unwind: bool) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::rc::Rc;
+
+        let pairs: Vec<_> = (0..n).map(|i| (Rc::new(i), Rc::new(i + n))).collect();
+        let map = FlatBTree::from_sorted_iter(pairs.iter().cloned());
+        // Each key has a fixture owner and a leaf owner, plus any separators.
+        let has_separators = pairs.iter().any(|(k, _)| Rc::strong_count(k) > 2);
+        assert_eq!(has_separators, n > 1);
+
+        let mut yielded = Vec::new();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut iter = map.into_iter();
+            yielded.extend(iter.by_ref().take(take));
+            if unwind {
+                panic!("consumer panic");
+            }
+            if take == n {
+                assert!(iter.next().is_none());
+            }
+        }));
+        assert_eq!(result.is_err(), unwind);
+        assert_eq!(yielded.len(), take);
+        assert_eq!(yielded, pairs[..take]);
+        for (i, (key, value)) in pairs.iter().enumerate() {
+            let owners = 1 + usize::from(i < take);
+            assert_eq!(Rc::strong_count(value), owners, "value {i}");
+            assert_eq!(Rc::strong_count(key), owners, "key {i}");
+        }
+        drop(yielded);
+        for (key, value) in pairs {
+            assert_eq!(Rc::strong_count(&key), 1);
+            assert_eq!(Rc::strong_count(&value), 1);
+        }
+    }
+
+    #[test]
+    fn into_iter_exhausted() {
+        check_into_iter_owners(256, 256, false);
+    }
+
+    #[test]
+    fn into_iter_partial_drop() {
+        check_into_iter_owners(256, 19, false);
+    }
+
+    #[test]
+    fn into_iter_consumer_unwind() {
+        check_into_iter_owners(256, 19, true);
+    }
+
+    #[test]
+    fn into_iter_leaf_only() {
+        check_into_iter_owners(1, 1, false);
     }
 
     #[test]
