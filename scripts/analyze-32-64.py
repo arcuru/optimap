@@ -67,7 +67,6 @@ def main():
     
     ops = ['insert', 'lookup_hit', 'lookup_miss', 'remove']
     
-    # Find common N points across designs for comparison
     for op in ops:
         if op not in data: continue
         
@@ -75,7 +74,7 @@ def main():
         print(f"  {op}")
         print(f"{'='*80}")
         
-        # Get all N points
+        # Use the union of N points across designs for this operation.
         all_ns = sorted(set(n for d in data[op] for n in data[op][d]))
         if not all_ns: continue
         
@@ -118,9 +117,7 @@ def main():
                 vals = [c.get(n) for n in key_points[-3:] if n in c]
                 return sum(vals) / len(vals) if vals else 9999
             
-            designs.sort(key=score)
-            
-            for d in designs:
+            for d in sorted(designs, key=score):
                 c = curves[d]
                 row = f"  {d:<25}"
                 for n in key_points:
@@ -128,21 +125,24 @@ def main():
                     row += f" {v:>8.1f}" if v else "      N/A"
                 print(row)
         
-        # Best-per-width summary
-        print(f"\n  --- Best per width (avg over last 3 N points) ---")
+        # Rank only curves with every point in the shared summary window.
+        summary_ns = all_ns[-10:]
+        point_label = "point" if len(summary_ns) == 1 else "points"
+        print(f"\n  --- Best per width (avg over largest {len(summary_ns)} N {point_label}) ---")
         for width in [1, 2, 3]:
             designs = groups[width]
             if not designs: continue
             label = {1: "16-slot", 2: "32-slot", 3: "64-slot"}[width]
             
-            def score(d):
+            scores = {}
+            for d in designs:
                 c = curves[d]
-                vals = [c.get(n) for n in all_ns[-10:] if n in c]
-                return sum(vals) / len(vals) if vals else 9999
-            
-            top = sorted(designs, key=score)[:3]
-            parts = [f"{d}={score(d):.1f}ns" for d in top]
-            print(f"    {label:<10}: {', '.join(parts)}")
+                if all(n in c for n in summary_ns):
+                    scores[d] = sum(c[n] for n in summary_ns) / len(summary_ns)
+
+            top = sorted(scores, key=scores.__getitem__)[:3]
+            parts = [f"{d}={scores[d]:.1f}ns" for d in top]
+            print(f"    {label:<10}: {', '.join(parts) or 'no eligible designs'}")
 
 
 if __name__ == "__main__":
