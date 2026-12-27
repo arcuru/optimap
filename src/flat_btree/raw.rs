@@ -169,101 +169,10 @@ impl Drop for Arena {
 
 // ── PathBuf ─────────────────────────────────────────────────────────────
 
-/// Maximum tree height supported by [`PathBuf`].
-///
-/// 16 covers any practical (K, V) pair where K + V ≤ 64 bytes up to
-/// `u32::MAX` entries (the arena limit). For example: `(String, String)`
-/// has LEAF_CAP=5, INTERNAL_CAP=8 → max height ≈ 11 at 4 billion entries.
-/// Trees with extreme key sizes that exceed this will hit the
-/// `debug_assert!` in `push`.
-pub(crate) const MAX_PATH_HEIGHT: usize = 16;
-
-/// Stack-allocated path buffer used during B-tree descent. Records
-/// `(parent_node_idx, child_slot_in_parent)` from root → leaf so that a
-/// subsequent `propagate_split` can walk back up. Replaces a per-insert
-/// `Vec` heap allocation in the hot insert path.
-///
-/// Items are stored as `MaybeUninit` so `PathBuf::new()` is a single 4-byte
-/// `len = 0` write — no 256-byte stack zero-init at every entry / insert
-/// call site. Slots `0..len` are always initialized; slots beyond are
-/// never read.
-pub(crate) struct PathBuf {
-    items: [std::mem::MaybeUninit<(NodeIdx, usize)>; MAX_PATH_HEIGHT],
-    len: u32,
-}
-
-impl PathBuf {
-    #[inline(always)]
-    pub fn new() -> Self {
-        Self {
-            // SAFETY: `MaybeUninit::uninit().assume_init()` on an array of
-            // `MaybeUninit` is the documented way to leave the slots
-            // uninitialized; we never read uninitialized slots
-            // (`push` writes before any `pop` / `as_slice` read).
-            items: unsafe { std::mem::MaybeUninit::uninit().assume_init() },
-            len: 0,
-        }
-    }
-
-    #[inline(always)]
-    pub fn len(&self) -> usize {
-        self.len as usize
-    }
-
-    #[inline(always)]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    #[inline(always)]
-    pub fn push(&mut self, item: (NodeIdx, usize)) {
-        debug_assert!(
-            (self.len as usize) < MAX_PATH_HEIGHT,
-            "PathBuf overflow: tree height exceeded MAX_PATH_HEIGHT={MAX_PATH_HEIGHT}"
-        );
-        // SAFETY: debug_assert above guards in debug; release relies on
-        // height ≤ MAX_PATH_HEIGHT (checked at insert sites by tree shape).
-        unsafe {
-            self.items.get_unchecked_mut(self.len as usize).write(item);
-        }
-        self.len += 1;
-    }
-
-    #[inline(always)]
-    pub fn pop(&mut self) -> Option<(NodeIdx, usize)> {
-        if self.len == 0 {
-            return None;
-        }
-        self.len -= 1;
-        // SAFETY: 0 <= self.len < MAX_PATH_HEIGHT, and the slot was
-        // initialized by an earlier `push`.
-        Some(unsafe { self.items.get_unchecked(self.len as usize).assume_init() })
-    }
-
-    /// Reverse the path in place. Used by `path_to_node` which records
-    /// leaf→root and needs root→leaf order.
-    #[inline]
-    pub fn reverse(&mut self) {
-        let len = self.len as usize;
-        if len > 1 {
-            self.items[..len].reverse();
-        }
-    }
-
-    /// Live slice of recorded path entries in their current (insertion /
-    /// reverse) order.
-    #[inline]
-    pub fn as_slice(&self) -> &[(NodeIdx, usize)] {
-        // SAFETY: slots 0..len are initialized by prior `push` calls; the
-        // repr of `MaybeUninit<T>` matches `T`.
-        unsafe {
-            std::slice::from_raw_parts(
-                self.items.as_ptr() as *const (NodeIdx, usize),
-                self.len as usize,
-            )
-        }
-    }
-}
+/// Root-to-leaf (parent, child slot) pairs. Keep shallow descents inline;
+/// low-fanout layouts can exceed 16 levels well within the arena limit.
+/// Finish recording before moving entries so a spill cannot interrupt a split.
+type PathBuf = smallvec::SmallVec<[(NodeIdx, usize); 16]>;
 
 // ── RawBTree ────────────────────────────────────────────────────────────
 
@@ -2493,6 +2402,20 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
             (*NodeLayout::<K, V>::leaf_key_ptr(n, 0)).clone()
         };
 
+        // Record the right spine before copying donor entries: any path
+        // growth must happen while the trees still own disjoint contents.
+        // Stop one level above the donor root, or at our root for equal
+        // heights. Only indices survive the subsequent arena growth.
+        let mut path = PathBuf::new();
+        let mut cur = self.root;
+        for _ in 1..self.height - other.height {
+            // SAFETY: cur is internal at every level above the splice.
+            let node = self.arena.node_ptr(cur);
+            let last = unsafe { NodeLayout::<K, V>::header(node).len as usize };
+            path.push((cur, last));
+            cur = unsafe { NodeLayout::<K, V>::internal_child_ptr(node, last).read() };
+        }
+
         // Step 1: copy other's tree into self.arena; splice the chain at self.last_leaf.
         let mut dst_first_leaf: NodeIdx = NO_NODE;
         let mut dst_chain_tail: NodeIdx = self.last_leaf;
@@ -2514,8 +2437,7 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
         let new_last_leaf = dst_chain_tail;
 
         // Step 3: bridge spines using other's smallest key.
-        let other_height = other.height;
-        self.graft_combine_roots(other_root_in_self, separator, other_height);
+        self.graft_combine_roots(other_root_in_self, separator, other.height, cur, &mut path);
 
         // Step 4: finalize state.
         self.last_leaf = new_last_leaf;
@@ -2537,7 +2459,14 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
     /// the right side of `self.root`. Handles the cap-cascade if internal
     /// nodes overflow during the splice.
     /// Precondition: `self.height >= other_height`.
-    fn graft_combine_roots(&mut self, other_root: NodeIdx, separator: K, other_height: u32) {
+    fn graft_combine_roots(
+        &mut self,
+        other_root: NodeIdx,
+        separator: K,
+        other_height: u32,
+        cur: NodeIdx,
+        path: &mut PathBuf,
+    ) {
         debug_assert!(self.height >= other_height);
 
         if self.height == other_height {
@@ -2560,27 +2489,7 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
             return;
         }
 
-        // self.height > other_height: descend self's right spine to depth
-        // (self.height - other_height - 1). The node we land on (`cur`) is at
-        // level (other_height + 1) — exactly one level above other_root.
-        // We then add `(separator, other_root)` as cur's new last child;
-        // if cur is full, cascade splits up via propagate_split.
-        let descend = self.height - other_height - 1;
-        let mut cur = self.root;
-        let mut path = PathBuf::new();
-        for _ in 0..descend {
-            let cur_len =
-                unsafe { NodeLayout::<K, V>::header(self.arena.node_ptr(cur)).len as usize };
-            // cur's slot in its parent IS the next-pos+1 (rightmost child).
-            // For propagate_split semantics, child_pos == cur's slot in parent
-            // (= len position, where the new right-sibling's separator key
-            //  will go).
-            path.push((cur, cur_len));
-            // Descend into rightmost child.
-            cur = unsafe {
-                NodeLayout::<K, V>::internal_child_ptr(self.arena.node_ptr(cur), cur_len).read()
-            };
-        }
+        // cur is one level above other_root. Append at its right edge.
         let cur_len = unsafe { NodeLayout::<K, V>::header(self.arena.node_ptr(cur)).len as usize };
 
         if cur_len < NodeLayout::<K, V>::INTERNAL_CAP {
@@ -2595,7 +2504,7 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
         // cur is full: split, then cascade up.
         let (promoted, new_internal) =
             self.internal_split_and_insert(cur, cur_len, separator, other_root);
-        self.propagate_split(&mut path, promoted, new_internal);
+        self.propagate_split(path, promoted, new_internal);
     }
 }
 
@@ -3402,5 +3311,76 @@ impl<K, V> Drop for RawBTree<K, V> {
     fn drop(&mut self) {
         self.drop_all_contents();
         // Arena's Drop handles deallocation
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+    #[repr(align(64))]
+    struct Key(u32);
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Use the sparse fixture below under Miri.
+    fn deep_path_sorted_insert() {
+        assert_eq!(NodeLayout::<Key, u32>::INTERNAL_CAP, 2);
+        let mut tree = RawBTree::new();
+        // Sequential splits leave one key per left leaf and two children
+        // per left internal node. Cross height 17, then split again.
+        let n = (1 << 17) + 3;
+        for i in 0..n {
+            tree.insert(Key(i), i);
+        }
+        assert_eq!(tree.height, 17);
+        for i in [0, n / 2, n - 1] {
+            assert_eq!(tree.get(&Key(i)), Some(&i));
+        }
+    }
+
+    #[test]
+    fn deep_path_split_and_graft() {
+        for copy_left in [false, true] {
+            let mut tree = RawBTree::new();
+            tree.insert(Key(0), Box::new(0));
+            tree.insert(Key(2), Box::new(2));
+            // Wrap a full leaf in single-child internal nodes (as on a
+            // sparse bulk-load fringe) to exercise real spills cheaply in Miri.
+            for _ in 0..18 {
+                let root = tree.arena.alloc_node();
+                // SAFETY: root is fresh and the previous root is live. A
+                // zero-key internal node has exactly one initialized child.
+                unsafe {
+                    let node = tree.arena.node_ptr(root);
+                    let header = NodeLayout::<Key, Box<u32>>::header_mut(node);
+                    header.len = 0;
+                    header.flags = 0;
+                    header.parent = NO_NODE;
+                    NodeLayout::<Key, Box<u32>>::internal_child_ptr(node, 0).write(tree.root);
+                    NodeLayout::<Key, Box<u32>>::header_mut(tree.arena.node_ptr(tree.root))
+                        .parent = root;
+                }
+                tree.root = root;
+                tree.height += 1;
+            }
+
+            tree.insert(Key(1), Box::new(1)); // record on descent
+            tree.insert(Key(3), Box::new(3)); // reconstruct from last leaf
+            let mut donor = RawBTree::new();
+            donor.insert(Key(4), Box::new(4));
+            assert!(tree.append_graft_disjoint(&mut donor)); // full seam
+            assert!(donor.is_empty());
+            let right = if copy_left {
+                tree.split_off_surgical_left(&Key(2))
+            } else {
+                tree.split_off_surgical_right(&Key(2))
+            };
+            assert_eq!((tree.len, right.len), (2, 3));
+            for i in 0..5 {
+                let side = if i < 2 { &tree } else { &right };
+                assert_eq!(side.get(&Key(i)).map(Box::as_ref), Some(&i));
+            }
+        }
     }
 }
