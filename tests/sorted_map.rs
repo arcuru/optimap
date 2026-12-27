@@ -2,6 +2,26 @@ use optimap::{FlatBTree, SortedMap};
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Included};
 
+#[test]
+fn flat_btree_mixed_layout_splits() {
+    fn check<K: Ord + Clone, V: Eq + std::fmt::Debug>(key: fn(u8) -> K, value: fn(u8) -> V) {
+        let mut tree = FlatBTree::new();
+        for i in (0..96).rev() {
+            tree.insert(key(i), value(i));
+            assert_eq!(tree.last_key_value().unwrap().1, &value(95));
+        }
+        for i in 0..96 {
+            assert_eq!(tree.get(&key(i)), Some(&value(i)));
+        }
+        assert!(tree.into_values().eq((0..96).map(value)));
+    }
+
+    check(u8::from, u64::from);
+    check(u64::from, u128::from);
+    check(u128::from, u8::from);
+    check(|i| [i; 3], u64::from);
+}
+
 fn assert_entries(map: &impl SortedMap<String, i32>, expected: &[(&str, i32)]) {
     assert_eq!(map.len(), expected.len());
     let entries: Vec<_> = map.iter_sorted().map(|(k, v)| (k.as_str(), *v)).collect();

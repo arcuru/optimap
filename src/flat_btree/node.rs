@@ -1,6 +1,6 @@
 //! Node memory layout and pointer arithmetic for 256-byte B+ tree nodes.
 //!
-//! Two node types share the same 256-byte allocation:
+//! Two node types share the same 256-byte allocation (alignment padding omitted):
 //! - **Leaf**: [Header 8B][keys: K × LEAF_CAP][values: V × LEAF_CAP][prev: u32][next: u32]
 //! - **Internal**: [Header 8B][keys: K × INTERNAL_CAP][children: u32 × (INTERNAL_CAP + 1)]
 
@@ -48,35 +48,30 @@ pub struct NodeLayout<K, V> {
 }
 
 impl<K, V> NodeLayout<K, V> {
-    // Available space after header
-    const PAYLOAD: usize = NODE_SIZE - HEADER_SIZE;
+    const KEYS_OFFSET: usize = HEADER_SIZE.next_multiple_of(align_of::<K>());
 
-    /// Maximum keys in a leaf node.
-    /// Layout: [keys: K × N][values: V × N][prev: u32][next: u32]
-    #[allow(clippy::manual_checked_ops)]
-    pub const LEAF_CAP: usize = {
-        let kv_size = std::mem::size_of::<K>() + std::mem::size_of::<V>();
-        if kv_size == 0 {
-            // ZST keys+values: arbitrary cap, bounded by u16::MAX
-            128
-        } else {
-            (Self::PAYLOAD - LEAF_LINK_SIZE) / kv_size
-        }
-    };
+    // Return (key capacity, second array offset). Reserve links or the extra
+    // child first. Since each T occupies a multiple of its alignment, rounding
+    // the usable end down leaves room to round the start of the T array up.
+    const fn layout<T>(reserved: usize) -> (usize, usize) {
+        let end = NODE_SIZE - reserved;
+        let aligned_end = end - end % align_of::<T>();
+        let Some(available) = aligned_end.checked_sub(Self::KEYS_OFFSET) else {
+            return (0, 0);
+        };
+        let cap = match available.checked_div(size_of::<K>() + size_of::<T>()) {
+            Some(n) => n,
+            None => 128, // Both arrays contain only ZSTs.
+        };
+        let keys_end = Self::KEYS_OFFSET + cap * size_of::<K>();
+        (cap, keys_end.next_multiple_of(align_of::<T>()))
+    }
 
-    /// Maximum keys in an internal node.
-    /// Layout: [keys: K × N][children: u32 × (N+1)]
-    /// Constraint: N * size_of::<K>() + (N+1) * 4 <= PAYLOAD
-    #[allow(clippy::manual_checked_ops)]
-    pub const INTERNAL_CAP: usize = {
-        let k_plus_child = std::mem::size_of::<K>() + std::mem::size_of::<NodeIdx>();
-        if k_plus_child == 0 {
-            128
-        } else {
-            // N * (K + 4) + 4 <= PAYLOAD  →  N <= (PAYLOAD - 4) / (K + 4)
-            (Self::PAYLOAD - std::mem::size_of::<NodeIdx>()) / k_plus_child
-        }
-    };
+    const LEAF: (usize, usize) = Self::layout::<V>(LEAF_LINK_SIZE);
+    const INTERNAL: (usize, usize) = Self::layout::<NodeIdx>(size_of::<NodeIdx>());
+
+    pub const LEAF_CAP: usize = Self::LEAF.0;
+    pub const INTERNAL_CAP: usize = Self::INTERNAL.0;
 
     // Compile-time assertions
     const _ASSERT_LEAF: () = assert!(
@@ -103,7 +98,7 @@ impl<K, V> NodeLayout<K, V> {
     pub unsafe fn leaf_key_ptr(node: *mut u8, idx: usize) -> *mut K {
         unsafe {
             debug_assert!(idx < Self::LEAF_CAP);
-            node.add(HEADER_SIZE + idx * std::mem::size_of::<K>())
+            node.add(Self::KEYS_OFFSET + idx * size_of::<K>())
                 .cast::<K>()
         }
     }
@@ -113,9 +108,7 @@ impl<K, V> NodeLayout<K, V> {
     pub unsafe fn leaf_val_ptr(node: *mut u8, idx: usize) -> *mut V {
         unsafe {
             debug_assert!(idx < Self::LEAF_CAP);
-            let vals_offset = HEADER_SIZE + Self::LEAF_CAP * std::mem::size_of::<K>();
-            node.add(vals_offset + idx * std::mem::size_of::<V>())
-                .cast::<V>()
+            node.add(Self::LEAF.1 + idx * size_of::<V>()).cast::<V>()
         }
     }
 
@@ -141,7 +134,7 @@ impl<K, V> NodeLayout<K, V> {
     pub unsafe fn internal_key_ptr(node: *mut u8, idx: usize) -> *mut K {
         unsafe {
             debug_assert!(idx < Self::INTERNAL_CAP);
-            node.add(HEADER_SIZE + idx * std::mem::size_of::<K>())
+            node.add(Self::KEYS_OFFSET + idx * size_of::<K>())
                 .cast::<K>()
         }
     }
@@ -152,8 +145,7 @@ impl<K, V> NodeLayout<K, V> {
     pub unsafe fn internal_child_ptr(node: *mut u8, idx: usize) -> *mut NodeIdx {
         unsafe {
             debug_assert!(idx <= Self::INTERNAL_CAP);
-            let children_offset = HEADER_SIZE + Self::INTERNAL_CAP * std::mem::size_of::<K>();
-            node.add(children_offset + idx * std::mem::size_of::<NodeIdx>())
+            node.add(Self::INTERNAL.1 + idx * size_of::<NodeIdx>())
                 .cast::<NodeIdx>()
         }
     }
@@ -200,8 +192,9 @@ mod tests {
 
     #[test]
     fn capacity_u64_u128() {
-        // K=8, V=16: (248 - 8) / 24 = 10 leaf, (248 - 4) / 12 = 20 internal
-        assert_eq!(NodeLayout::<u64, u128>::LEAF_CAP, 10);
+        // Ten pairs leave no room to align the values on 16-byte boundaries.
+        let expected = if align_of::<u128>() == 16 { 9 } else { 10 };
+        assert_eq!(NodeLayout::<u64, u128>::LEAF_CAP, expected);
         assert_eq!(NodeLayout::<u64, u128>::INTERNAL_CAP, 20);
     }
 
@@ -219,23 +212,25 @@ mod tests {
 
     #[test]
     fn leaf_layout_fits_in_node() {
-        // Verify leaf layout doesn't exceed NODE_SIZE for u64/u64
-        type L = NodeLayout<u64, u64>;
-        let keys_end = HEADER_SIZE + L::LEAF_CAP * 8;
-        let vals_end = keys_end + L::LEAF_CAP * 8;
-        let total = vals_end + LEAF_LINK_SIZE;
-        assert!(
-            total <= NODE_SIZE,
-            "leaf layout overflows: {total} > {NODE_SIZE}"
-        );
+        fn check<K, V>() {
+            let (cap, offset) = NodeLayout::<K, V>::LEAF;
+            assert!(offset >= NodeLayout::<K, V>::KEYS_OFFSET + cap * size_of::<K>());
+            assert_eq!(offset % align_of::<V>(), 0);
+            assert!(offset + cap * size_of::<V>() <= NODE_SIZE - LEAF_LINK_SIZE);
+        }
+        check::<u64, u64>();
+        check::<u8, u64>();
+        check::<u64, u128>();
+        check::<(), ()>();
     }
 
     #[test]
     fn internal_layout_fits_in_node() {
-        // Verify internal layout doesn't exceed NODE_SIZE for u64/u64
-        type L = NodeLayout<u64, u64>;
-        let keys_end = HEADER_SIZE + L::INTERNAL_CAP * 8;
-        let children_end = keys_end + (L::INTERNAL_CAP + 1) * 4;
+        type L = NodeLayout<[u8; 3], u64>;
+        let (cap, offset) = L::INTERNAL;
+        assert!(offset >= L::KEYS_OFFSET + cap * 3);
+        assert_eq!(offset % align_of::<NodeIdx>(), 0);
+        let children_end = offset + (cap + 1) * size_of::<NodeIdx>();
         assert!(
             children_end <= NODE_SIZE,
             "internal layout overflows: {children_end} > {NODE_SIZE}"
