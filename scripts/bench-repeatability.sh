@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Run one allocation of the dispatch repeatability pilot from the repo root.
+# A/A2 repeat raw IPO; S uses raw FlatBTree as a sensitivity contrast.
+# No pinned wrapper is measured.
 set -euo pipefail
 shopt -s globstar nullglob
 

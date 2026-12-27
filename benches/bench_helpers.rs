@@ -17,8 +17,7 @@ use optimap::optimap::MapType;
 /// Marker trait identifying which OptiMap backend to pin.
 ///
 /// Used to slot a specific `OptiMap` configuration into the generic
-/// `M: HashedMap<K, V>` benchmark helpers while measuring a fixed backend
-/// (so we see enum dispatch overhead, not policy variance).
+/// `M: Map<K, V>` benchmark helpers without changing backends as the map grows.
 pub trait OptiBackend: 'static {
     const MAP_TYPE: MapType;
     const NAME: &'static str;
@@ -57,15 +56,14 @@ impl OptiBackend for OptiFlatBTree {
 }
 
 /// Thin wrapper around `OptiMap` pinned to a specific backend (`B`).
-/// Forwards every hot op directly to `OptiMap` so dispatch overhead — and
-/// only dispatch overhead — is what shows up vs the raw backend.
+/// Forwards operations to `OptiMap` for comparison with the same raw backend.
 pub struct OptiMapBenchBackend<K: Hash + Eq, V, B: OptiBackend>(
     optimap::OptiMap<K, V>,
     std::marker::PhantomData<B>,
 );
 
-/// Default `OptiMapBench` is pinned to IPO (the historical default for the
-/// OptiMap row in the existing all-design benches).
+/// Pins IPO for the historical `OptiMap` rows that use this helper.
+/// This is not the library's default Auto policy.
 pub type OptiMapBench<K, V> = OptiMapBenchBackend<K, V, OptiIpo>;
 
 impl<K: Hash + Eq + Ord + Clone, V, B: OptiBackend> Map<K, V> for OptiMapBenchBackend<K, V, B> {
@@ -188,11 +186,9 @@ impl<K: Hash + Eq + Ord + Clone, V: Clone, B: OptiBackend> Clone for OptiMapBenc
 
 // ── OptiMap with default (Auto) policy ─────────────────────────────────────
 //
-// `OptiMapAuto` is the sweep counterpart to `OptiMapBenchBackend`: instead of
-// pinning to a specific backend, it lets the policy engine pick. With
-// `M::with_capacity(n)` it picks once at construction for the target N
-// (Splitsies < 1024, IPO < 1M, Splitsies ≥ 1M per the current bands).
-// This is the row in the sweep plots labelled "OptiMap".
+// The sweep row labelled "OptiMap" uses the library's default constructors,
+// not a pinned benchmark backend. See `Policy::auto()` in `src/optimap.rs`
+// for the selection: currently a single Tomb band at all capacities.
 pub struct OptiMapAuto<K: Hash + Eq + Ord + Clone, V>(optimap::OptiMap<K, V>);
 
 impl<K: Hash + Eq + Ord + Clone, V> Map<K, V> for OptiMapAuto<K, V> {
