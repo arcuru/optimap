@@ -32,9 +32,21 @@ benches/
   sets.rs            — Set throughput across all set types
   btree.rs           — FlatBTree vs std::BTreeMap
   tag_collision.rs   — Regression guard: IPO/IPO64 tag/group-index collision A/B
-  dispatch.rs        — Regression guard: OptiMap enum-dispatch overhead vs raw
+  dispatch.rs        — Regression guard: raw backends vs pinned OptiMap
   sweep.rs           — Continuous N-sweep (100–10M), CSV output, not criterion
 ```
+
+### Reading OptiMap labels
+
+Read the benchmark group as well as the label: `OptiMap` does not always select the same backend.
+
+| Where | What runs |
+| --- | --- |
+| `OptiMapBench` call sites (including `construction/with_capacity/OptiMap/<n>`) | Pinned IPO (`InPlaceOverflow`), via `OptiIpo` and the `with_type` / `with_type_and_capacity` constructors in `benches/bench_helpers.rs`. |
+| `construction/from_iter/OptiMap/<n>` and the `OptiMap` CSV row in `sweep.rs` | Default Auto policy. Construction collects into the library's `OptiMap`, whose `FromIterator` calls `with_capacity`; the sweep uses `OptiMapAuto`. See `Policy::auto()` in `src/optimap.rs`: one `Tomb` (`HighTag128_TombMap`) band at all capacities. |
+| `dispatch/<op>/<backend>_raw/<size>` vs `dispatch/<op>/<backend>_opti/<size>` | Same backend raw and pinned, not Auto. `dispatch_pairs!` in `benches/dispatch.rs` defines the pairs, including FlatBTree but not Tomb. |
+
+Check the source revision for older results; the label alone does not identify the policy.
 
 ### sweep.rs (ankerl-style)
 
@@ -110,9 +122,9 @@ Expected signal at 4M for IPO: `LowTomb` ≈ 20x slower on miss. Validates that 
 
 ### dispatch.rs
 
-Regression guard for the OptiMap inlining work (commits a66f50b, ae1e4d5). Pairs each raw backend (`UnorderedFlatMap`, `Splitsies`, `InPlaceOverflow`, `Gaps`, `IPO64`) with a corresponding `OptiMap` pinned to that backend, so the _only_ delta is the enum-match in `OptiMap::get` / `insert` / `remove`.
+Each pair uses the same keys, capacity request, and benchmark helper. Use it to spot regressions in the wrapped path, not to assign a timing difference to a single enum match. The wrapped `iter` case uses the `OptiMap` iterator enum, not `Box<dyn Iterator>`.
 
-Expected: hot ops (hit, miss, insert, remove) within noise of the raw backend. The bench also includes `iter` for visibility on the known `Box<dyn Iterator>` overhead.
+The repeatability pilot (`scripts/bench-repeatability.sh`) is a separate control: A and A2 repeat `dispatch/lookup_hit/Ipo_raw/medium`, and S uses `dispatch/lookup_hit/FlatBTree_raw/medium` as a sensitivity contrast. Neither is a wrapper overhead estimate.
 
 ## Allocation Overhead at 1M
 

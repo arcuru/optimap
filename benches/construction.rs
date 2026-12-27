@@ -20,6 +20,7 @@ macro_rules! all_maps {
         $helper::<InPlaceOverflow<u64, u64>>($group, "IPO", $($args),*);
         $helper::<IPO64<u64, u64>>($group, "IPO64", $($args),*);
         $helper::<hashbrown::HashMap<u64, u64>>($group, "hashbrown", $($args),*);
+        // Keep the historical label; this helper pins IPO, unlike from_iter.
         $helper::<OptiMapBench<u64, u64>>($group, "OptiMap", $($args),*);
         // Matrix variants
         $helper::<LowTag255ChSafe_8bitMap<u64, u64>>($group, "LowTag255ChSafe_8bit", $($args),*);
@@ -127,6 +128,7 @@ fn bench_from_iter(c: &mut Criterion) {
         bench_from_iter_for!(&mut group, "IPO", InPlaceOverflow<u64, u64>, &pairs, n);
         bench_from_iter_for!(&mut group, "IPO64", IPO64<u64, u64>, &pairs, n);
         bench_from_iter_for!(&mut group, "hashbrown", hashbrown::HashMap<u64, u64>, &pairs, n);
+        // The library's FromIterator uses with_capacity and the default Auto policy.
         bench_from_iter_for!(&mut group, "OptiMap", optimap::OptiMap<u64, u64>, &pairs, n);
     }
     group.finish();

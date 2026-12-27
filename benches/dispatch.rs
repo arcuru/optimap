@@ -1,33 +1,12 @@
-//! OptiMap dispatch overhead micro-bench.
+//! Raw versus pinned OptiMap microbenchmarks for spotting wrapper regressions.
 //!
-//! Isolates enum-dispatch cost vs the raw backend for every `OptiMap` variant.
-//! The recent inlining work (commits a66f50b, ae1e4d5) was meant to close the
-//! gap on hot ops; this bench ensures it stays closed.
+//! `dispatch_pairs!` defines each Criterion `*_raw` / `*_opti` pair, including
+//! FlatBTree but not Tomb or the default Auto policy. Each pair uses the same
+//! backend, keys, capacity request, and `Map` benchmark helper. A difference
+//! compares the two call paths; it does not isolate a single enum match.
 //!
-//! Pairs measured (each row in the criterion plot):
-//!
-//! | Raw backend          | OptiMap-pinned wrapper      |
-//! |----------------------|-----------------------------|
-//! | `UnorderedFlatMap`   | `OptiMap_Ufm`               |
-//! | `Splitsies`          | `OptiMap_Splitsies`         |
-//! | `InPlaceOverflow`    | `OptiMap_Ipo`               |
-//! | `Gaps`               | `OptiMap_Gaps`              |
-//! | `IPO64`              | `OptiMap_Ipo64`             |
-//! | `FlatBTree`          | `OptiMap_FlatBTree`         |
-//!
-//! Same key set, same capacity, fixed backend pinning, identical helpers via
-//! the `Map` trait → the *only* delta is the enum match in `OptiMap::get` /
-//! `insert` / `remove`.
-//!
-//! Hot ops (expected delta: ≤ 5% per the inlining commit message):
-//! - lookup hit
-//! - lookup miss
-//! - insert
-//! - remove
-//!
-//! Cold-ish op kept for visibility (memory: `Box<dyn Iterator>` causes ~2x
-//! slowdown):
-//! - iter
+//! The wrapped `iter` case forwards to OptiMap's iterator enum, not a boxed
+//! trait object.
 
 mod bench_helpers;
 
@@ -65,10 +44,7 @@ fn test_sizes() -> Vec<TestSize> {
 
 // ── Pair macro ─────────────────────────────────────────────────────────────
 
-/// Run `$helper` for each (raw, OptiMap-pinned) pair.
-///
-/// The label is repeated so the criterion plot has a clear "raw vs wrapped"
-/// pair per backend. Each pair lets you read the dispatch delta directly.
+/// Run `$helper` for each (raw, OptiMap-pinned) pair with matching inputs.
 macro_rules! dispatch_pairs {
     ($helper:ident, $group:expr, $($args:expr),*) => {
         // Pair: UFM
@@ -86,10 +62,8 @@ macro_rules! dispatch_pairs {
         // Pair: IPO64
         $helper::<IPO64<u64, u64>>($group, "Ipo64_raw",              $($args),*);
         $helper::<OptiMapBenchBackend<u64, u64, OptiIpo64>>($group, "Ipo64_opti", $($args),*);
-        // Pair: FlatBTree (sorted, ord-dispatched). The wrapper goes through
-        // the same Inner::FlatBTree(FlatBTree) variant that `Hint::Sorted` /
-        // `OptiMap::flat_btree()` selects, so this row tracks the dispatch
-        // overhead on the sorted path after task 14b's OptiSortedMap retirement.
+        // Pair: FlatBTree. The wrapper pins the same sorted backend as
+        // `OptiMap::flat_btree()`.
         $helper::<FlatBTree<u64, u64>>($group, "FlatBTree_raw",      $($args),*);
         $helper::<OptiMapBenchBackend<u64, u64, OptiFlatBTree>>($group, "FlatBTree_opti", $($args),*);
     };

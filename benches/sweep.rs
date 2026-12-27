@@ -77,7 +77,7 @@ enum Width {
     W16,
     W32,
     W64,
-    /// Not applicable (trees, baselines, OptiMap-Auto since it varies).
+    /// Not width-filtered (trees, baselines, and the OptiMap Auto row).
     NA,
 }
 
