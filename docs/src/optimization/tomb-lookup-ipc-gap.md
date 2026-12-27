@@ -394,7 +394,7 @@ Future flag for the fix: `--features tomb-byte-offset-probe`.
 
 ## Investigation commits (local `main`, not pushed)
 
-```
+```text
 1a97cb4 bench(spike): add ufm/ipo/split kinds + force do_lookups as separate symbol
 d6e2fc6 docs(roadmap): record perf-stat IPC diagnosis of the lookup_hit resize transient
 3d1d7a7 bench(perf): perf_isolate binary for cycle/cache-miss counters

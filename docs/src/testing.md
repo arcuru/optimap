@@ -177,7 +177,7 @@ cargo-fuzz writes the failing input to `fuzz/artifacts/<target>/crash-<hash>`.
 
 ### Architecture
 
-```
+```text
 fuzz/
 ├── Cargo.toml                          # Separate crate (libfuzzer-sys dep)
 └── fuzz_targets/
