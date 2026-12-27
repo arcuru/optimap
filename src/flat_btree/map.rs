@@ -3780,6 +3780,55 @@ mod tests {
     }
 
     #[test]
+    fn append_graft_separator_ownership() {
+        use std::cell::Cell;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        struct Key(usize);
+
+        impl Clone for Key {
+            fn clone(&self) -> Self {
+                assert_ne!(self.0, 1, "separator clone");
+                Self(self.0)
+            }
+        }
+
+        // Borrow the counters so a duplicate drop cannot free shared storage.
+        struct Value<'a>(&'a Cell<usize>);
+        impl Drop for Value<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        for donor_key in [1, 2] {
+            let left = Cell::new(0);
+            let right = Cell::new(0);
+            let mut a = FlatBTree::new();
+            let mut b = FlatBTree::new();
+            a.insert(Key(0), Value(&left));
+            b.insert(Key(donor_key), Value(&right));
+
+            if donor_key == 1 {
+                assert!(catch_unwind(AssertUnwindSafe(|| a.append_graft(&mut b))).is_err());
+                assert_eq!((a.len(), b.len()), (1, 1));
+                assert!(b.contains_key(&Key(1)));
+            } else {
+                a.append_graft(&mut b);
+                assert_eq!((a.len(), b.len()), (2, 0));
+                assert!(a.contains_key(&Key(2)));
+            }
+            assert!(a.contains_key(&Key(0)));
+            drop(a);
+            assert_eq!(left.get(), 1);
+            assert_eq!(right.get(), usize::from(donor_key == 2));
+            drop(b);
+            assert_eq!(right.get(), 1);
+        }
+    }
+
+    #[test]
     fn append_graft_disjoint_small() {
         // Both small → both single-leaf trees, equal heights.
         let (mut a, mut b, expected) = build_disjoint_pair(5, 5);
