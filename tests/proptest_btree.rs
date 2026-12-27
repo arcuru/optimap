@@ -251,6 +251,37 @@ fn run_differential(ops: &[Op]) {
     assert_eq!(t, r, "final sorted contents differ");
 }
 
+#[test]
+fn append_after_retain_empties_last_leaf() {
+    use Op::*;
+    run_differential(&[
+        EntryOrDefault(58),
+        Append(vec![(0, 88)]),
+        Retain(1),
+        Append(vec![(1, 0), (57, 0)]),
+        Insert(1, 0),
+        Insert(0, 0),
+        Get(1),
+        Get(57),
+    ]);
+}
+
+#[test]
+fn append_after_retain_empties_first_leaf() {
+    use Op::*;
+    // Reverse append swaps the sparse tree to the right. Give the left
+    // tree enough keys to split so the graft isn't skipped for height.
+    run_differential(&[
+        EntryOrDefault(1),
+        Append(vec![(250, 88)]),
+        Retain(1),
+        Append((0..200).map(|k| (k, k)).collect()),
+        Get(199),
+        Get(250),
+        Insert(199, 0),
+    ]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(500))]
 
