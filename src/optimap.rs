@@ -573,6 +573,20 @@ enum Inner<K, V, S = DefaultHashBuilder> {
     FlatBTree(FlatBTree<K, V, S>),
 }
 
+impl<K: Ord, V> Inner<K, V> {
+    fn into_entries(self) -> IntoIter<K, V> {
+        match self {
+            Inner::Ufm(m) => IntoIter::Ufm(m.into_iter()),
+            Inner::Splitsies(m) => IntoIter::Splitsies(m.into_iter()),
+            Inner::Ipo(m) => IntoIter::Ipo(m.into_iter()),
+            Inner::Tomb(m) => IntoIter::Tomb(m.into_iter()),
+            Inner::Gaps(m) => IntoIter::Gaps(m.into_iter()),
+            Inner::Ipo64(m) => IntoIter::Ipo64(m.into_iter()),
+            Inner::FlatBTree(m) => IntoIter::FlatBTree(m.into_iter()),
+        }
+    }
+}
+
 // ── Dispatch macro ─────────────────────────────────────────────────────────
 
 /// Dispatch a method call to whichever inner variant is active.
@@ -1330,19 +1344,10 @@ impl<K: Hash + Eq + Ord + Clone, V> OptiMap<K, V> {
 
     // ── Private helpers ────────────────────────────────────────────────────
 
-    /// Drain all entries from the current backend and re-insert into a new one.
+    /// Move entries directly from the old backend into the new one.
     fn transition_to(&mut self, map_type: MapType, capacity: usize) {
         let old = mem::replace(&mut self.inner, build_inner::<K, V>(map_type, capacity));
-        let entries: Vec<(K, V)> = match old {
-            Inner::Ufm(mut m) => m.drain().collect(),
-            Inner::Splitsies(mut m) => m.drain().collect(),
-            Inner::Ipo(mut m) => m.drain().collect(),
-            Inner::Tomb(mut m) => m.drain().collect(),
-            Inner::Gaps(mut m) => m.drain().collect(),
-            Inner::Ipo64(mut m) => m.drain().collect(),
-            Inner::FlatBTree(mut m) => m.drain().collect(),
-        };
-        for (k, v) in entries {
+        for (k, v) in old.into_entries() {
             dispatch_mut!(self, insert, k, v);
         }
     }
@@ -1477,15 +1482,7 @@ impl<K: Hash + Eq + Ord + Clone, V> IntoIterator for OptiMap<K, V> {
     type IntoIter = IntoIter<K, V>;
 
     fn into_iter(self) -> Self::IntoIter {
-        match self.inner {
-            Inner::Ufm(m) => IntoIter::Ufm(m.into_iter()),
-            Inner::Splitsies(m) => IntoIter::Splitsies(m.into_iter()),
-            Inner::Ipo(m) => IntoIter::Ipo(m.into_iter()),
-            Inner::Tomb(m) => IntoIter::Tomb(m.into_iter()),
-            Inner::Gaps(m) => IntoIter::Gaps(m.into_iter()),
-            Inner::Ipo64(m) => IntoIter::Ipo64(m.into_iter()),
-            Inner::FlatBTree(m) => IntoIter::FlatBTree(m.into_iter()),
-        }
+        self.inner.into_entries()
     }
 }
 
