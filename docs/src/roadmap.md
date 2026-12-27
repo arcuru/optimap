@@ -216,7 +216,7 @@ The original "hashbrown beats every OptiMap design at large N" framing missed th
 
 `examples/perf_isolate.rs` + `examples/spike_repro.rs` isolate the spike that produces the sweep's sawtooth-shaped lookup_hit curve. Direct measurement of 5 back-to-back 50K-lookup passes after pre-seeding to N=920K (just past Tomb's resize):
 
-```
+```text
                        Tomb      hashbrown
   Cycles                187.8M    144.7M     Tomb +30%
   Instructions          135.7M    159.0M     Tomb -15%
