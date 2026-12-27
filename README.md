@@ -44,7 +44,7 @@ The `HashedMap` trait covers the common `std::HashMap` API for all hash backends
 ## Usage
 
 ```rust
-use optimap::{OptiMap, HashedMap};
+use optimap::OptiMap;
 
 // Let the policy choose (defaults to HighTag128_TombMap)
 let mut map = OptiMap::new();
@@ -52,17 +52,17 @@ map.insert("key", 42);
 assert_eq!(map.get(&"key"), Some(&42));
 
 // Pin a specific backend
-let mut map = OptiMap::ipo();       // InPlaceOverflow (254-value tag)
-let mut map = OptiMap::tomb();      // HighTag128_TombMap (128-value tag)
-let mut map = OptiMap::splitsies(); // Splitsies
-let mut map = OptiMap::flat_btree();// FlatBTree (sorted)
+let _map = OptiMap::<u64, u64>::ipo();        // InPlaceOverflow (254-value tag)
+let _map = OptiMap::<u64, u64>::tomb();       // HighTag128_TombMap (128-value tag)
+let _map = OptiMap::<u64, u64>::splitsies();  // Splitsies
+let _map = OptiMap::<u64, u64>::flat_btree(); // FlatBTree (sorted)
 
 // Workload hints
 use optimap::Hint;
-let mut map = OptiMap::<u64, u64>::with_hint(Hint::Churn);
+let _map = OptiMap::<u64, u64>::with_hint(Hint::Churn);
 
 // Raw types (no dispatch overhead)
-use optimap::{UnorderedFlatMap, Splitsies, InPlaceOverflow, Gaps, SoaMap, FlatBTree};
+use optimap::Splitsies;
 let mut map = Splitsies::new();
 map.insert(1, "one");
 ```
