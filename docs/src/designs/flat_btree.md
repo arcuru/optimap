@@ -15,6 +15,8 @@ Internal Node (256 bytes):
 [Header 8B][keys: K × INTERNAL_CAP][children: u32 × (INTERNAL_CAP + 1)]
 ```
 
+The diagrams omit padding. Each array starts at its element alignment, and the leaf links occupy the last eight bytes. Capacity accounts for padding between arrays.
+
 ## Key Properties
 
 - **Node size**: 256 bytes (4 cache lines on x86-64)
@@ -26,7 +28,7 @@ Internal Node (256 bytes):
 
 ## Why Linear Scan
 
-At typical fan-outs (15-30 keys per node), linear scan of 1-2 cache lines is competitive with binary search. The CPU prefetcher loads cache lines 2-4 while scanning line 1. By the time you find the target child pointer, the remaining data is already in L1. The first key is at byte 8 (after the header) — within the first cache line.
+At typical fan-outs (15-30 keys per node), linear scan of 1-2 cache lines is competitive with binary search. The CPU prefetcher loads cache lines 2-4 while scanning line 1. By the time you find the target child pointer, the remaining data is already in L1. For keys with alignment up to 8, the first key is at byte 8 (after the header) — within the first cache line.
 
 ## Node Capacities
 
@@ -35,7 +37,9 @@ At typical fan-outs (15-30 keys per node), linear scan of 1-2 cache lines is com
 | u64 (8B)     | u64 (8B)     | 15       | 20           |
 | u32 (4B)     | u32 (4B)     | 30       | 30           |
 | String (24B) | String (24B) | 5        | 8            |
-| u64 (8B)     | u128 (16B)   | 10       | 20           |
+| u64 (8B)     | u128 (16B)   | 9        | 20           |
+
+The last row assumes 16-byte `u128` alignment. Ten pairs would place the values at byte 88; rounding up to byte 96 would overwrite the leaf links.
 
 Minimum: LEAF_CAP >= 1, INTERNAL_CAP >= 2. Compile-time assertion fires for oversized types.
 
