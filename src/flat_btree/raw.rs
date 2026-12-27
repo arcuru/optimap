@@ -2485,6 +2485,14 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
             return false;
         }
 
+        // Clone before linking any copied leaves: if K::clone panics, only
+        // the donor's drop walk may reach its entries.
+        // SAFETY: the join check above guarantees a live key at slot zero.
+        let separator = unsafe {
+            let n = other.arena.node_ptr(other.first_leaf);
+            (*NodeLayout::<K, V>::leaf_key_ptr(n, 0)).clone()
+        };
+
         // Step 1: copy other's tree into self.arena; splice the chain at self.last_leaf.
         let mut dst_first_leaf: NodeIdx = NO_NODE;
         let mut dst_chain_tail: NodeIdx = self.last_leaf;
@@ -2505,12 +2513,7 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
         }
         let new_last_leaf = dst_chain_tail;
 
-        // Step 3: bridge spines. Separator = first key of dst_first_leaf
-        //         (= other's smallest key).
-        let separator: K = unsafe {
-            let n = self.arena.node_ptr(dst_first_leaf);
-            (*NodeLayout::<K, V>::leaf_key_ptr(n, 0)).clone()
-        };
+        // Step 3: bridge spines using other's smallest key.
         let other_height = other.height;
         self.graft_combine_roots(other_root_in_self, separator, other_height);
 
