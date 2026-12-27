@@ -18,7 +18,7 @@ A Rust library providing multiple hash map and sorted map implementations with d
 - All designs use **foldhash** by default (avalanching, fast)
 - Overflow-bit designs (UFM, Splitsies, Gaps) are **tombstone-free** with O(1) miss termination
 - IPO/IPO64 use **tombstones** like hashbrown but with 254 hash values (vs hashbrown's 128)
-- 70% default load factor across all designs
+- Standard mutable hash designs default to a nominal maximum load of 7/8 (87.5%), rounded down to whole slots. Layouts can override the default, and repeated insertions and deletions can reduce effective insertion headroom. FlatBTree has no hash-table load factor.
 - Generic `Map` trait allows benchmarking all implementations + hashbrown uniformly
 
 ## Building
