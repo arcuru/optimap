@@ -1604,10 +1604,9 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
                     let right_node = self.arena.node_ptr(right_idx);
                     let new_sep = (*NodeLayout::<K, V>::leaf_key_ptr(right_node, 0)).clone();
                     let parent_node = self.arena.node_ptr(parent_idx);
-                    let old_sep =
-                        NodeLayout::<K, V>::internal_key_ptr(parent_node, child_pos).read();
-                    drop(old_sep);
-                    NodeLayout::<K, V>::internal_key_ptr(parent_node, child_pos).write(new_sep);
+                    // Publish the new boundary before the old key's Drop can unwind.
+                    let sep = NodeLayout::<K, V>::internal_key_ptr(parent_node, child_pos);
+                    drop(sep.replace(new_sep));
                 }
                 return;
             }
@@ -1650,10 +1649,9 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
                     let node = self.arena.node_ptr(leaf_idx);
                     let new_sep = (*NodeLayout::<K, V>::leaf_key_ptr(node, 0)).clone();
                     let parent_node = self.arena.node_ptr(parent_idx);
-                    let old_sep =
-                        NodeLayout::<K, V>::internal_key_ptr(parent_node, child_pos - 1).read();
-                    drop(old_sep);
-                    NodeLayout::<K, V>::internal_key_ptr(parent_node, child_pos - 1).write(new_sep);
+                    // Publish the new boundary before the old key's Drop can unwind.
+                    let sep = NodeLayout::<K, V>::internal_key_ptr(parent_node, child_pos - 1);
+                    drop(sep.replace(new_sep));
                 }
                 return;
             }
