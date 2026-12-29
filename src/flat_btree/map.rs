@@ -2041,6 +2041,87 @@ mod tests {
         assert_eq!(map.remove(&2), None);
     }
 
+    fn check_leaf_borrow_unwind(from_left: bool) {
+        use std::cell::Cell;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        struct Key(usize);
+        const CAP: usize = NodeLayout::<Key, usize>::LEAF_CAP;
+        const N: usize = 2 * CAP;
+        thread_local! {
+            static OWNERS: [Cell<isize>; N] = const { [const { Cell::new(0) }; N] };
+            static ARMED: Cell<bool> = const { Cell::new(false) };
+        }
+        impl Key {
+            fn new(id: usize) -> Self {
+                OWNERS.with(|counts| counts[id].update(|n| n + 1));
+                Self(id)
+            }
+        }
+        impl Clone for Key {
+            fn clone(&self) -> Self {
+                Self::new(self.0)
+            }
+        }
+        impl Borrow<usize> for Key {
+            fn borrow(&self) -> &usize {
+                &self.0
+            }
+        }
+        impl Drop for Key {
+            fn drop(&mut self) {
+                OWNERS.with(|counts| counts[self.0].update(|n| n - 1));
+                if self.0 == CAP && ARMED.replace(false) {
+                    panic!("old separator");
+                }
+            }
+        }
+
+        // Two full leaves, separated by a clone of CAP. Trim one outer edge
+        // to minimum occupancy; the next removal must borrow across CAP.
+        let mut map = FlatBTree::from_sorted_iter((0..N).map(|i| (Key::new(i), i)));
+        let edge = |i| if from_left { N - 1 - i } else { i };
+        let trim = CAP - CAP / 2;
+        for i in 0..trim {
+            assert_eq!(map.remove(&edge(i)), Some(edge(i)));
+        }
+        ARMED.set(true);
+        let result = catch_unwind(AssertUnwindSafe(|| map.remove(&edge(trim))));
+        assert!(result.is_err() && !ARMED.get());
+
+        let survivors = if from_left {
+            0..N - trim - 1
+        } else {
+            trim + 1..N
+        };
+        assert_eq!(map.len(), survivors.len());
+        assert!(
+            map.iter()
+                .map(|(k, v)| (k.0, *v))
+                .eq(survivors.clone().map(|i| (i, i)))
+        );
+        for i in survivors {
+            assert_eq!(map.get(&i), Some(&i), "key {i}");
+        }
+        drop(map);
+        OWNERS.with(|counts| {
+            for (id, count) in counts.iter().enumerate() {
+                assert_eq!(count.get(), 0, "key {id}");
+            }
+        });
+    }
+
+    #[test]
+    fn leaf_borrow_from_left_unwind() {
+        check_leaf_borrow_unwind(true);
+    }
+
+    #[test]
+    fn leaf_borrow_from_right_unwind() {
+        check_leaf_borrow_unwind(false);
+    }
+
     #[test]
     fn internal_merge_balances_key_owners() {
         use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
