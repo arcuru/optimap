@@ -2042,6 +2042,43 @@ mod tests {
     }
 
     #[test]
+    fn internal_merge_balances_key_owners() {
+        use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+
+        static OWNERS: [AtomicIsize; 256] = [const { AtomicIsize::new(0) }; 256];
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        struct Key(usize);
+        impl Key {
+            fn new(id: usize) -> Self {
+                OWNERS[id].fetch_add(1, Relaxed);
+                Self(id)
+            }
+        }
+        impl Clone for Key {
+            fn clone(&self) -> Self {
+                Self::new(self.0)
+            }
+        }
+        impl Drop for Key {
+            fn drop(&mut self) {
+                OWNERS[self.0].fetch_sub(1, Relaxed);
+            }
+        }
+
+        // With two-word values this removal merges leaves, then internal nodes.
+        let mut map = FlatBTree::new();
+        for id in 0..OWNERS.len() {
+            map.insert(Key::new(id), [id, id]);
+        }
+        assert_eq!(map.remove(&Key::new(32)), Some([32, 32]));
+        drop(map);
+        for (id, owners) in OWNERS.iter().enumerate() {
+            assert_eq!(owners.load(Relaxed), 0, "key {id}");
+        }
+    }
+
+    #[test]
     fn clear_and_reuse() {
         let mut map = FlatBTree::new();
         for i in 0..50 {

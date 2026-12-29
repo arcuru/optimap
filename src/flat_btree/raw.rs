@@ -1722,23 +1722,26 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
         // Free the right leaf
         self.arena.free_node(right_idx);
 
-        // Remove separator key + right child pointer from parent
-        self.internal_remove_at(parent_idx, left_child_pos);
+        // Leaves already own their keys. Drop the redundant separator only
+        // after restoring the tree, in case K::drop unwinds.
+        let separator = self.internal_remove_at(parent_idx, left_child_pos);
+        self.rebalance_after_removal(parent_idx);
+        drop(separator);
     }
 
-    /// Remove key at `idx` and child at `idx + 1` from an internal node.
-    /// Then rebalance the internal node if needed.
-    fn internal_remove_at(&mut self, node_idx: NodeIdx, idx: usize)
-    where
-        K: Clone,
-    {
+    /// Take separator `idx` and unlink its right child. The caller must
+    /// finish the merge before rebalancing this node.
+    fn internal_remove_at(&mut self, node_idx: NodeIdx, idx: usize) -> K {
         let node = self.arena.node_ptr(node_idx);
         let header = unsafe { NodeLayout::<K, V>::header_mut(node) };
         let len = header.len as usize;
 
+        debug_assert!(idx < len);
+        // SAFETY: The merged siblings straddle an initialized separator.
+        // Move it out once, shift into the hole, and exclude the stale tail
+        // from the live prefix before any key can be dropped.
         unsafe {
-            // Drop the separator key
-            std::ptr::drop_in_place(NodeLayout::<K, V>::internal_key_ptr(node, idx));
+            let separator = NodeLayout::<K, V>::internal_key_ptr(node, idx).read();
 
             // Shift keys left
             for i in idx..len - 1 {
@@ -1755,10 +1758,18 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
             }
 
             header.len = (len - 1) as u16;
+            separator
         }
+    }
+
+    fn rebalance_after_removal(&mut self, node_idx: NodeIdx)
+    where
+        K: Clone,
+    {
+        let node = self.arena.node_ptr(node_idx);
+        let new_len = unsafe { NodeLayout::<K, V>::header(node).len } as usize;
 
         // If root becomes empty (0 keys, 1 child), collapse
-        let new_len = len - 1;
         if node_idx == self.root && new_len == 0 {
             let only_child = unsafe { NodeLayout::<K, V>::internal_child_ptr(node, 0).read() };
             let child_node = self.arena.node_ptr(only_child);
@@ -1940,10 +1951,11 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
         let right_len =
             unsafe { NodeLayout::<K, V>::header(self.arena.node_ptr(right_idx)).len } as usize;
 
+        let sep_key = self.internal_remove_at(parent_idx, left_child_pos);
+        // SAFETY: The detached right node stays live until its contents move.
+        // One sibling is underfull and the other cannot donate, so both fit
+        // in the left node with the separator between them.
         unsafe {
-            // Pull separator key from parent into left
-            let parent_node = self.arena.node_ptr(parent_idx);
-            let sep_key = NodeLayout::<K, V>::internal_key_ptr(parent_node, left_child_pos).read();
             let left_node = self.arena.node_ptr(left_idx);
             NodeLayout::<K, V>::internal_key_ptr(left_node, left_len).write(sep_key);
 
@@ -1966,8 +1978,7 @@ impl<K: Ord + Clone, V> RawBTree<K, V> {
         // Free the right internal node
         self.arena.free_node(right_idx);
 
-        // Remove separator + right child from parent
-        self.internal_remove_at(parent_idx, left_child_pos);
+        self.rebalance_after_removal(parent_idx);
     }
 }
 
